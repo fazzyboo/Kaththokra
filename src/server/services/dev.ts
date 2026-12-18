@@ -55,6 +55,6 @@ export async function forwardDevCallback(origin: string, input: { type: string; 
   } catch {
     /* keep text */
   }
-  // Pass the callback's own status through (e.g. 403 for a wrong token).
+  // Pass the callback's own status through (always 200 S1000 per the Applink contract; a wrong token is dropped, not refused).
   return NextResponse.json(body, { status: res.status });
 }

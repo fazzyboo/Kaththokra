@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 const Params = z.object({ id: z.string().regex(/^DLR-\d{3,6}$/, "invalid dealer id") });
 const Body = z.object({ status: z.enum(["active", "paused", "flagged"]) });
 
-/** POST /api/admin/dealers/[id]/status { status } → { id, status } (paused signs the dealer out) */
+/** POST /api/admin/dealers/[id]/status { status } → { id, status } (active approves a pending dealer; paused signs the dealer out) */
 export const POST = wrap<{ id: string }>(async (req, { params }) => {
   const auth = await requireAdmin(ROLES.dealers);
   const { id } = Params.parse(params);

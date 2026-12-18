@@ -134,7 +134,9 @@ export function dlrOutcome(status: string): "DELIVERED" | "UNDELIVERABLE" | null
 export async function handleDlr(p: DlrPayload): Promise<void> {
   const smsLog = await col("smsLog");
   const row = await smsLog.findOneAndUpdate(
-    { _id: p.requestId },
+    // Applink's docs match the report to the send by messageId / requestId, so accept either.
+    // (A re-sent SMS has only the messageId: its row keeps the id of the first try.)
+    { $or: [{ _id: p.requestId }, { messageId: p.requestId }] },
     { $set: { dlrStatus: p.deliveryStatus, updatedAt: new Date() } },
     { returnDocument: "after" },
   );

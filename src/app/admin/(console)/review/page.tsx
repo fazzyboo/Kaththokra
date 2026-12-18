@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { LoadFailed, Loading, useLoad } from "@/components/admin/Load";
 import { AdminHeader } from "@/components/admin/Shell";
 import { CropGlyph } from "@/components/CropGlyph";
 import { Badge, EmptyState } from "@/components/ui/Display";
 import { Segmented } from "@/components/ui/Form";
 import { Icon } from "@/components/ui/Icon";
-import { REVIEW } from "@/lib/admin-data";
+import { getReviews } from "@/lib/api";
 import { cropName, disease, upazila } from "@/lib/data";
 import { useT } from "@/lib/i18n";
 
@@ -17,7 +18,8 @@ type Filter = "open" | "done";
 export default function ReviewQueuePage() {
   const { t, pct } = useT();
   const [filter, setFilter] = useState<Filter>("open");
-  const list = REVIEW.filter((r) => r.status === filter);
+  const res = useLoad(() => getReviews(filter), [filter]);
+  const list = res.data ?? [];
 
   return (
     <div>
@@ -37,7 +39,11 @@ export default function ReviewQueuePage() {
           ]}
         />
       </div>
-      {list.length === 0 ? (
+      {res.error ? (
+        <LoadFailed error={res.error} onRetry={() => void res.reload()} />
+      ) : res.loading ? (
+        <Loading rows={4} />
+      ) : list.length === 0 ? (
         <EmptyState icon="check" title={t("সব রিভিউ শেষ", "All caught up")} />
       ) : (
         <ul className="grid gap-3 md:grid-cols-2">

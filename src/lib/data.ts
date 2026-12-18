@@ -1,16 +1,25 @@
 /*
-  Mock data for the frontend. Shapes follow the Overall System Design (§4 schema, §5.7 diagnose
-  response). Treatment text is SAMPLE content for UI work only — not agronomist-approved (BR R-7).
+  Static, free reference data shared by the pages and the server: crops, free disease info,
+  upazilas, clarify questions, FAQ. Paid treatment lives only in the server KB.
+  The price / gate / USSD / helpline constants are fallbacks: live values come from
+  GET /api/config (useConfig()).
 */
 import type { Tx } from "./i18n";
-import type { ClarifyQuestion, CropId, Diagnosis, Disease, Prescription, Upazila } from "./types";
+import type { ClarifyQuestion, CropId, DiseaseInfo, Upazila } from "./types";
 
 export const PRICE_RX = 5;
 export const PRICE_SUB_MONTHLY = 20;
 export const CONFIDENCE_GATE = 0.75;
 export const HELPLINE = "16123";
 export const USSD_CODE = "*XXX#";
-export const MODEL_VERSION = "effb0-2026-11-27";
+
+/** SMS keywords to the short code (Help page, landing page). */
+export const SMS_KEYWORDS: { k: string; bn: string; en: string }[] = [
+  { k: "PD ALERT DHAN 101", bn: "ধানের সতর্কবার্তা চালু (১০১ = উপজেলা কোড)", en: "Turn on rice alerts (101 = upazila code)" },
+  { k: "PD STOP", bn: "সতর্কবার্তা বন্ধ", en: "Turn off alerts" },
+  { k: "PD HELP", bn: "সাহায্যের তথ্য", en: "Help info" },
+  { k: "PD-482193", bn: "সেই প্রেসক্রিপশন আবার পাঠাও (ফ্রি)", en: "Re-send that prescription (free)" },
+];
 
 export const CROPS: { id: CropId; name: Tx; banglish: string; season: Tx }[] = [
   { id: "rice", name: { bn: "ধান", en: "Rice" }, banglish: "Dhan", season: { bn: "আমন, বোরো, আউশ", en: "Aman, Boro, Aus" } },
@@ -20,12 +29,12 @@ export const CROPS: { id: CropId; name: Tx; banglish: string; season: Tx }[] = [
 
 export const cropName = (id: CropId) => CROPS.find((c) => c.id === id)!.name;
 
-const SAFE_GEAR: Tx = {
-  bn: "মাস্ক, গ্লাভস ও লম্বা হাতার জামা পরে স্প্রে করুন। বাতাসের উল্টো দিকে স্প্রে করবেন না। লেবেল পড়ুন।",
-  en: "Spray wearing a mask, gloves and long sleeves. Never spray into the wind. Read the label.",
-};
-
-export const DISEASES: Disease[] = [
+/**
+ * Free disease info only (name, symptoms, cause, care). The paid treatment fields
+ * (active ingredient, dose, timing, PHI, safety) live in the server KB and reach the
+ * browser only in GET /api/prescriptions/{ref} for the owner.
+ */
+export const DISEASES: DiseaseInfo[] = [
   // ---------------- Rice ----------------
   {
     code: "RICE_BLAST",
@@ -38,19 +47,12 @@ export const DISEASES: Disease[] = [
       { bn: "শীষের গোড়া কালো হয়ে ভেঙে যেতে পারে", en: "Panicle neck may blacken and break" },
     ],
     cause: { bn: "ছত্রাক (Magnaporthe oryzae)", en: "Fungus (Magnaporthe oryzae)" },
-    activeIngredient: { bn: "ট্রাইসাইক্লাজল ৭৫% WP", en: "Tricyclazole 75% WP" },
-    dose: { bn: "প্রতি শতকে ৩ লিটার পানিতে ২ গ্রাম", en: "2 g in 3 L water per shotok" },
-    timing: { bn: "বিকেলে স্প্রে করুন; ৭–১০ দিন পর আরেকবার", en: "Spray in the afternoon; repeat after 7–10 days" },
-    phiDays: 14,
-    safety: SAFE_GEAR,
     care: [
       { bn: "অতিরিক্ত ইউরিয়া দেবেন না", en: "Avoid excess urea" },
       { bn: "জমিতে পানি ধরে রাখুন", en: "Keep standing water in the field" },
     ],
     kbVersion: 4,
     kbStatus: "published",
-    approvedBy: "Dr. Nasrin Akter",
-    approvedAt: "2026-11-21",
   },
   {
     code: "RICE_BROWN_SPOT",
@@ -62,16 +64,9 @@ export const DISEASES: Disease[] = [
       { bn: "দাগের চারপাশে হলুদ আভা", en: "Yellow halo around spots" },
     ],
     cause: { bn: "ছত্রাক (Bipolaris oryzae), দুর্বল মাটিতে বেশি", en: "Fungus (Bipolaris oryzae), worse in poor soil" },
-    activeIngredient: { bn: "প্রোপিকোনাজল ২৫% EC", en: "Propiconazole 25% EC" },
-    dose: { bn: "প্রতি শতকে ৩ লিটার পানিতে ২ মিলি", en: "2 ml in 3 L water per shotok" },
-    timing: { bn: "দাগ দেখা দিলেই; ১০ দিন পর আরেকবার", en: "As soon as spots appear; repeat after 10 days" },
-    phiDays: 21,
-    safety: SAFE_GEAR,
     care: [{ bn: "পটাশ ও দস্তা সার দিন", en: "Apply potash and zinc" }],
     kbVersion: 3,
     kbStatus: "published",
-    approvedBy: "Dr. Nasrin Akter",
-    approvedAt: "2026-11-21",
   },
   {
     code: "RICE_BLB",
@@ -83,19 +78,12 @@ export const DISEASES: Disease[] = [
       { bn: "সকালে পাতায় হলুদ ফোঁটা দেখা যায়", en: "Yellow droplets on leaves in the morning" },
     ],
     cause: { bn: "ব্যাকটেরিয়া (Xanthomonas oryzae)", en: "Bacteria (Xanthomonas oryzae)" },
-    activeIngredient: { bn: "কপার হাইড্রক্সাইড ৭৭% WP", en: "Copper hydroxide 77% WP" },
-    dose: { bn: "প্রতি শতকে ৩ লিটার পানিতে ৪ গ্রাম", en: "4 g in 3 L water per shotok" },
-    timing: { bn: "জমির পানি সরিয়ে ২–৩ দিন শুকনো রাখুন, তারপর স্প্রে", en: "Drain the field for 2–3 days, then spray" },
-    phiDays: 10,
-    safety: SAFE_GEAR,
     care: [
       { bn: "ইউরিয়া বন্ধ রাখুন, পটাশ দিন", en: "Stop urea, apply potash" },
       { bn: "আক্রান্ত জমির পানি অন্য জমিতে যেতে দেবেন না", en: "Do not let water flow to other plots" },
     ],
     kbVersion: 3,
     kbStatus: "published",
-    approvedBy: "Dr. Nasrin Akter",
-    approvedAt: "2026-11-20",
   },
   {
     code: "RICE_SHEATH_BLIGHT",
@@ -107,11 +95,6 @@ export const DISEASES: Disease[] = [
       { bn: "দাগ সাপের চামড়ার মতো ছড়ায়", en: "Patches spread like snake skin" },
     ],
     cause: { bn: "ছত্রাক (Rhizoctonia solani)", en: "Fungus (Rhizoctonia solani)" },
-    activeIngredient: { bn: "হেক্সাকোনাজল ৫% SC", en: "Hexaconazole 5% SC" },
-    dose: { bn: "প্রতি শতকে ৩ লিটার পানিতে ৬ মিলি", en: "6 ml in 3 L water per shotok" },
-    timing: { bn: "গাছের গোড়ায় স্প্রে; ১০–১৫ দিন পর আরেকবার", en: "Spray at the base; repeat after 10–15 days" },
-    phiDays: 21,
-    safety: SAFE_GEAR,
     care: [{ bn: "ঘন করে চারা লাগাবেন না", en: "Avoid dense planting" }],
     kbVersion: 2,
     kbStatus: "review",
@@ -124,16 +107,9 @@ export const DISEASES: Disease[] = [
     banglish: "Sustho",
     symptoms: [{ bn: "রোগের লক্ষণ পাওয়া যায়নি", en: "No disease signs found" }],
     cause: { bn: "—", en: "—" },
-    activeIngredient: { bn: "কোনো ওষুধ লাগবে না", en: "No spray needed" },
-    dose: { bn: "—", en: "—" },
-    timing: { bn: "নিয়মিত জমি দেখুন", en: "Keep checking the field" },
-    phiDays: 0,
-    safety: { bn: "অপ্রয়োজনে কীটনাশক দেবেন না", en: "Do not spray without need" },
     care: [{ bn: "সুষম সার দিন", en: "Use balanced fertiliser" }],
     kbVersion: 1,
     kbStatus: "published",
-    approvedBy: "Dr. Nasrin Akter",
-    approvedAt: "2026-11-19",
   },
   // ---------------- Potato ----------------
   {
@@ -146,19 +122,12 @@ export const DISEASES: Disease[] = [
       { bn: "পাতার নিচে সাদা তুলার মতো আস্তরণ", en: "White cottony growth under the leaf" },
     ],
     cause: { bn: "ছত্রাকসদৃশ জীবাণু (Phytophthora infestans), কুয়াশায় বাড়ে", en: "Water mould (Phytophthora infestans), spreads in fog" },
-    activeIngredient: { bn: "মেটালাক্সিল + ম্যানকোজেব", en: "Metalaxyl + Mancozeb" },
-    dose: { bn: "প্রতি শতকে ৩ লিটার পানিতে ৬ গ্রাম", en: "6 g in 3 L water per shotok" },
-    timing: { bn: "এখনই স্প্রে; কুয়াশা থাকলে ৭ দিন পর আবার", en: "Spray now; repeat after 7 days if foggy" },
-    phiDays: 14,
-    safety: SAFE_GEAR,
     care: [
       { bn: "সেচ বন্ধ রাখুন", en: "Pause irrigation" },
       { bn: "আক্রান্ত গাছ তুলে মাটিতে পুঁতে ফেলুন", en: "Pull and bury badly hit plants" },
     ],
     kbVersion: 5,
     kbStatus: "published",
-    approvedBy: "Dr. Kamrul Hasan",
-    approvedAt: "2026-11-22",
   },
   {
     code: "POTATO_EARLY_BLIGHT",
@@ -170,16 +139,9 @@ export const DISEASES: Disease[] = [
       { bn: "দাগের চারপাশ হলুদ", en: "Yellowing around spots" },
     ],
     cause: { bn: "ছত্রাক (Alternaria solani)", en: "Fungus (Alternaria solani)" },
-    activeIngredient: { bn: "ম্যানকোজেব ৮০% WP", en: "Mancozeb 80% WP" },
-    dose: { bn: "প্রতি শতকে ৩ লিটার পানিতে ৬ গ্রাম", en: "6 g in 3 L water per shotok" },
-    timing: { bn: "১০ দিন পরপর ২–৩ বার", en: "2–3 sprays, 10 days apart" },
-    phiDays: 7,
-    safety: SAFE_GEAR,
     care: [{ bn: "নিচের আক্রান্ত পাতা ফেলে দিন", en: "Remove infected lower leaves" }],
     kbVersion: 3,
     kbStatus: "published",
-    approvedBy: "Dr. Kamrul Hasan",
-    approvedAt: "2026-11-21",
   },
   {
     code: "POTATO_HEALTHY",
@@ -189,16 +151,9 @@ export const DISEASES: Disease[] = [
     banglish: "Sustho",
     symptoms: [{ bn: "রোগের লক্ষণ পাওয়া যায়নি", en: "No disease signs found" }],
     cause: { bn: "—", en: "—" },
-    activeIngredient: { bn: "কোনো ওষুধ লাগবে না", en: "No spray needed" },
-    dose: { bn: "—", en: "—" },
-    timing: { bn: "কুয়াশার সময় নিয়মিত জমি দেখুন", en: "Check often during foggy spells" },
-    phiDays: 0,
-    safety: { bn: "অপ্রয়োজনে কীটনাশক দেবেন না", en: "Do not spray without need" },
     care: [],
     kbVersion: 1,
     kbStatus: "published",
-    approvedBy: "Dr. Kamrul Hasan",
-    approvedAt: "2026-11-19",
   },
   // ---------------- Tomato ----------------
   {
@@ -211,16 +166,9 @@ export const DISEASES: Disease[] = [
       { bn: "পাতা হলুদ হয়ে ঝরে পড়ে", en: "Leaves yellow and drop" },
     ],
     cause: { bn: "ছত্রাক (Alternaria solani)", en: "Fungus (Alternaria solani)" },
-    activeIngredient: { bn: "ক্লোরোথ্যালোনিল ৭৫% WP", en: "Chlorothalonil 75% WP" },
-    dose: { bn: "প্রতি শতকে ৩ লিটার পানিতে ৬ গ্রাম", en: "6 g in 3 L water per shotok" },
-    timing: { bn: "৭–১০ দিন পরপর", en: "Every 7–10 days" },
-    phiDays: 7,
-    safety: SAFE_GEAR,
     care: [{ bn: "গাছে খুঁটি দিন, পাতা মাটি থেকে উপরে রাখুন", en: "Stake plants to keep leaves off the soil" }],
     kbVersion: 2,
     kbStatus: "published",
-    approvedBy: "Dr. Kamrul Hasan",
-    approvedAt: "2026-11-21",
   },
   {
     code: "TOMATO_LATE_BLIGHT",
@@ -232,16 +180,9 @@ export const DISEASES: Disease[] = [
       { bn: "ফলে বাদামি শক্ত দাগ", en: "Firm brown patches on fruit" },
     ],
     cause: { bn: "Phytophthora infestans", en: "Phytophthora infestans" },
-    activeIngredient: { bn: "সাইমক্সানিল + ম্যানকোজেব", en: "Cymoxanil + Mancozeb" },
-    dose: { bn: "প্রতি শতকে ৩ লিটার পানিতে ৬ গ্রাম", en: "6 g in 3 L water per shotok" },
-    timing: { bn: "এখনই; ৭ দিন পর আবার", en: "Now; repeat after 7 days" },
-    phiDays: 10,
-    safety: SAFE_GEAR,
     care: [{ bn: "উপর থেকে পানি দেবেন না", en: "Avoid overhead watering" }],
     kbVersion: 2,
-    kbStatus: "approved",
-    approvedBy: "Dr. Kamrul Hasan",
-    approvedAt: "2026-11-22",
+    kbStatus: "published",
   },
   {
     code: "TOMATO_LEAF_MOLD",
@@ -253,11 +194,6 @@ export const DISEASES: Disease[] = [
       { bn: "নিচে জলপাই-সবুজ মখমলের মতো আস্তরণ", en: "Olive-green velvety growth underneath" },
     ],
     cause: { bn: "ছত্রাক (Passalora fulva), আর্দ্রতায় বাড়ে", en: "Fungus (Passalora fulva), likes humidity" },
-    activeIngredient: { bn: "কপার অক্সিক্লোরাইড ৫০% WP", en: "Copper oxychloride 50% WP" },
-    dose: { bn: "প্রতি শতকে ৩ লিটার পানিতে ৬ গ্রাম", en: "6 g in 3 L water per shotok" },
-    timing: { bn: "১০ দিন পরপর ২ বার", en: "Twice, 10 days apart" },
-    phiDays: 7,
-    safety: SAFE_GEAR,
     care: [{ bn: "গাছের মাঝে বাতাস চলাচল রাখুন", en: "Keep air moving between plants" }],
     kbVersion: 1,
     kbStatus: "draft",
@@ -270,16 +206,9 @@ export const DISEASES: Disease[] = [
     banglish: "Sustho",
     symptoms: [{ bn: "রোগের লক্ষণ পাওয়া যায়নি", en: "No disease signs found" }],
     cause: { bn: "—", en: "—" },
-    activeIngredient: { bn: "কোনো ওষুধ লাগবে না", en: "No spray needed" },
-    dose: { bn: "—", en: "—" },
-    timing: { bn: "নিয়মিত জমি দেখুন", en: "Keep checking the field" },
-    phiDays: 0,
-    safety: { bn: "অপ্রয়োজনে কীটনাশক দেবেন না", en: "Do not spray without need" },
     care: [],
     kbVersion: 1,
     kbStatus: "published",
-    approvedBy: "Dr. Kamrul Hasan",
-    approvedAt: "2026-11-19",
   },
 ];
 
@@ -362,131 +291,6 @@ export const CLARIFY: ClarifyQuestion[] = [
     ],
   },
 ];
-
-/* ---------------- Farmer-side history ---------------- */
-
-const daysAgo = (d: number, h = 9) => {
-  const dt = new Date("2026-11-23T00:00:00+06:00");
-  dt.setDate(dt.getDate() - d);
-  dt.setHours(h, 12);
-  return dt.toISOString();
-};
-export { daysAgo };
-
-export const DIAGNOSES: Diagnosis[] = [
-  {
-    id: "d-81f2",
-    crop: "rice",
-    status: "CONFIDENT",
-    createdAt: daysAgo(0, 10),
-    top3: [
-      { code: "RICE_BLAST", p: 0.86 },
-      { code: "RICE_BROWN_SPOT", p: 0.09 },
-      { code: "RICE_BLB", p: 0.03 },
-    ],
-    severity: "moderate",
-    ood: 0.08,
-    modelVersion: MODEL_VERSION,
-    kbVersion: 4,
-    channel: "web",
-    upazila: "SRJ-ULL",
-  },
-  {
-    id: "d-a17c",
-    crop: "potato",
-    status: "UNCERTAIN",
-    createdAt: daysAgo(0, 11),
-    top3: [
-      { code: "POTATO_EARLY_BLIGHT", p: 0.52 },
-      { code: "POTATO_LATE_BLIGHT", p: 0.39 },
-      { code: "POTATO_HEALTHY", p: 0.06 },
-    ],
-    ood: 0.21,
-    modelVersion: MODEL_VERSION,
-    kbVersion: 3,
-    channel: "web",
-    upazila: "MUN-SRN",
-  },
-  {
-    id: "d-x003",
-    crop: "tomato",
-    status: "RETAKE",
-    createdAt: daysAgo(0, 12),
-    top3: [{ code: "TOMATO_HEALTHY", p: 0.31 }],
-    ood: 0.83,
-    modelVersion: MODEL_VERSION,
-    kbVersion: 2,
-    channel: "web",
-    upazila: "JSR-JKG",
-    retakeReason: "blurry",
-  },
-  {
-    id: "d-77b0",
-    crop: "tomato",
-    status: "CONFIDENT",
-    createdAt: daysAgo(0, 13),
-    top3: [
-      { code: "TOMATO_HEALTHY", p: 0.93 },
-      { code: "TOMATO_EARLY_BLIGHT", p: 0.04 },
-      { code: "TOMATO_LEAF_MOLD", p: 0.02 },
-    ],
-    ood: 0.05,
-    modelVersion: MODEL_VERSION,
-    kbVersion: 1,
-    channel: "web",
-    upazila: "JSR-JKG",
-  },
-];
-
-export const diagnosisById = (id: string) => DIAGNOSES.find((d) => d.id === id);
-
-export const PRESCRIPTIONS: Prescription[] = [
-  {
-    ref: "PD-482193",
-    diagnosisId: "d-81f2",
-    diseaseCode: "RICE_BLAST",
-    crop: "rice",
-    paidAt: daysAgo(0, 10),
-    amount: 5,
-    msisdn: "8801912345678",
-    kbVersion: 4,
-    modelVersion: MODEL_VERSION,
-    sms: "DELIVERED",
-    channel: "web",
-    receiptId: "REF-9001",
-  },
-  {
-    ref: "PD-470552",
-    diagnosisId: "d-60aa",
-    diseaseCode: "POTATO_LATE_BLIGHT",
-    crop: "potato",
-    paidAt: daysAgo(6, 8),
-    amount: 5,
-    msisdn: "8801912345678",
-    kbVersion: 5,
-    modelVersion: "effb0-2026-11-20",
-    sms: "DELIVERED",
-    channel: "dealer",
-    dealerShop: "Ma Krishi Bitan",
-    receiptId: "REF-8712",
-  },
-  {
-    ref: "PD-455019",
-    diagnosisId: "d-51c9",
-    diseaseCode: "RICE_BLB",
-    crop: "rice",
-    paidAt: daysAgo(19, 16),
-    amount: 5,
-    msisdn: "8801912345678",
-    kbVersion: 3,
-    modelVersion: "effb0-2026-11-02",
-    sms: "DELIVERED",
-    channel: "ussd",
-    receiptId: "REF-8120",
-  },
-];
-
-export const prescriptionByRef = (ref: string) => PRESCRIPTIONS.find((p) => p.ref === ref);
 
 export const FAQ: { q: Tx; a: Tx }[] = [
   {

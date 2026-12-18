@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 const Body = z.object({
   type: z.enum(["caas", "sms-mo", "sms-dlr", "subscription", "ussd"]),
   body: z.record(z.string(), z.unknown()),
-  /** Override the token, to test the 403 path. */
+  /** Override the token, to test the wrong-token path (acknowledged and dropped). */
   token: z.string().max(200).optional(),
 });
 

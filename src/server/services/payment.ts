@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ClientSession } from "mongodb";
 import { applink } from "../applink/client";
 import { bodies } from "../applink/bodies";
-import { APPLINK, ApplinkError } from "../applink/errors";
+import { APPLINK, ApplinkError, isLowBalance, isOtpExpired } from "../applink/errors";
 import type { ChargingNotification } from "../applink/types";
 import { getMongoClient } from "../db/client";
 import { col, cols } from "../db/collections";
@@ -98,10 +98,24 @@ export async function initiatePayment(
       bodies.debit({ externalTrxId: p.externalTrxId, amount: p.amount, msisdn }),
       { app: dealerId ? "dealer" : "farmer", scenario: opts.scenario },
     );
+    // P1003 (or S1000) only means the OTP went out. requestCorrelator is the one thing
+    // step two needs and it can't be recovered later, so a response without it is a failure.
+    if (!res.requestCorrelator) throw new ApplinkError("BAD_RESPONSE", "debit response has no requestCorrelator", "caas/direct/debit");
+    if (res.externalTrxId && res.externalTrxId !== p.externalTrxId) {
+      log.warn("pay.debit_trx_mismatch", { paymentId, sent: p.externalTrxId, got: res.externalTrxId });
+    }
     const otpExpiresAt = new Date(Date.now() + OTP_WINDOW_MS);
     await payments.updateOne(
       { _id: paymentId },
-      { $set: { status: "OTP_SENT", requestCorrelator: res.requestCorrelator, internalTrxId: res.internalTrxId, otpExpiresAt, updatedAt: new Date() } },
+      {
+        $set: {
+          status: "OTP_SENT",
+          requestCorrelator: String(res.requestCorrelator),
+          ...(res.internalTrxId ? { internalTrxId: String(res.internalTrxId) } : {}),
+          otpExpiresAt,
+          updatedAt: new Date(),
+        },
+      },
     );
     log.info("pay.otp_sent", { paymentId, diagnosisId, msisdn: maskMsisdn(msisdn) });
     return { paymentId, otpExpiresAt: otpExpiresAt.toISOString() };
@@ -110,11 +124,19 @@ export async function initiatePayment(
     const failureCode = err instanceof ApplinkError ? err.code : "INTERNAL";
     await payments.updateOne({ _id: paymentId }, { $set: { status: "FAILED", failureCode, updatedAt: new Date() } });
     log.warn("pay.debit_failed", { paymentId, errorCode: failureCode });
-    throw err;
+    throw lowBalanceAsE1308(err);
   }
 }
 
 // ---------------------------------------------------------------- OTP
+
+/** The frontend handles low balance as "E1308"; E1326 (insufficient balance) means the same to the farmer. */
+function lowBalanceAsE1308(err: unknown): unknown {
+  if (err instanceof ApplinkError && err.code === APPLINK.INSUFFICIENT_BALANCE) {
+    return new ApplinkError(APPLINK.CHARGING_ERROR, err.detail || "Insufficient balance", err.path);
+  }
+  return err;
+}
 
 const expiredErr = () => new AppError("EXPIRED", "The code has expired. Start the payment again.", 410);
 const lockedErr = () => new AppError("LOCKED", "Too many wrong codes. Start the payment again.", 423);
@@ -147,8 +169,8 @@ export async function submitPaymentOtp(
     }
     if (cur.status === "EXPIRED") throw expiredErr();
     if (cur.status === "OTP_SENT") throw lockedErr();
-    if (cur.status === "FAILED" && cur.failureCode === APPLINK.LOW_BALANCE) {
-      throw new ApplinkError(APPLINK.LOW_BALANCE, "Insufficient balance", "caas/otp/verify");
+    if (cur.status === "FAILED" && cur.failureCode && isLowBalance(cur.failureCode)) {
+      throw new ApplinkError(APPLINK.CHARGING_ERROR, "Insufficient balance", "caas/otp/verify");
     }
     throw conflict("This payment is not waiting for a code", { status: cur.status });
   }
@@ -161,13 +183,19 @@ export async function submitPaymentOtp(
     );
   } catch (err) {
     if (!(err instanceof ApplinkError)) throw err;
-    if (err.code === APPLINK.LOW_BALANCE) {
+    if (isLowBalance(err.code)) {
       await payments.updateOne({ _id: paymentId, status: "OTP_SENT" }, { $set: { status: "FAILED", failureCode: err.code, updatedAt: new Date() } });
-      log.info("pay.low_balance", { paymentId });
-      throw err; // → 402
+      log.info("pay.low_balance", { paymentId, applinkCode: err.code });
+      throw lowBalanceAsE1308(err); // → 402 E1308
+    }
+    if (isOtpExpired(err.code)) {
+      // E1851 OTP expired / E1855 bad reference: this requestCorrelator is dead. Start again.
+      await payments.updateOne({ _id: paymentId, status: "OTP_SENT" }, { $set: { status: "EXPIRED", failureCode: err.code, updatedAt: new Date() } });
+      throw expiredErr();
     }
     if (err.code === APPLINK.TRX_EXISTS) {
-      // Already charged on Applink's side: the notification will settle it.
+      // Duplicate request: Applink already holds this transaction. That is NOT proof of a
+      // charge; the charging notification decides (expire-payments flags it if none comes).
       await markVerifying(paymentId);
       return { result: "accepted" };
     }
@@ -178,8 +206,13 @@ export async function submitPaymentOtp(
       await markVerifying(paymentId);
       return { result: "accepted" };
     }
-    if (err.code === APPLINK.IP_NOT_ALLOWED) throw err;
-    // Other E-codes: wrong code (the real wrong-OTP code is not confirmed yet).
+    // Only E1850 is a wrong code. Configuration / transient / other codes are server problems:
+    // the attempt is not the farmer's fault, so give it back and surface the error (502).
+    if (err.code !== APPLINK.WRONG_OTP) {
+      await payments.updateOne({ _id: paymentId, status: "OTP_SENT", otpAttempts: { $gt: 0 } }, { $inc: { otpAttempts: -1 } });
+      log.warn("pay.verify_failed", { paymentId, applinkCode: err.code });
+      throw err;
+    }
     const attemptsLeft = Math.max(0, MAX_PAY_OTP_ATTEMPTS - p.otpAttempts);
     log.info("pay.wrong_code", { paymentId, applinkCode: err.code, attemptsLeft });
     throw new AppError("WRONG_CODE", "Wrong code", 400, { attemptsLeft });
@@ -223,7 +256,13 @@ export async function paymentStatus(
 
 // ---------------------------------------------------------------- settle
 
-export type SettleResult = { outcome: "settled" | "already" | "failed" | "unknown"; prescriptionRef?: string };
+export type SettleResult = { outcome: "settled" | "already" | "failed" | "partial" | "unknown"; prescriptionRef?: string };
+
+/** "0", "0.00", "", missing → 0. Applink sends amounts as strings (sometimes bare numbers). */
+const amountOf = (v: unknown) => {
+  const n = Number(String(v ?? "").replace(/[^\d.]/g, ""));
+  return Number.isFinite(n) ? n : 0;
+};
 
 /**
  * Hook for dealer commission (B8). Runs inside the settle transaction, once per payment.
@@ -250,6 +289,17 @@ export async function settlePayment(n: ChargingNotification): Promise<SettleResu
   if (!first) {
     log.error("pay.settle_unknown_trx", { externalTrxId: n.externalTrxId });
     return { outcome: "unknown" };
+  }
+
+  // Partial payment (P1003 on the notification, or anything with balanceDue > 0): money moved
+  // but the price is not covered. Never fulfil; keep the payment open for admin follow-up.
+  if (n.statusCode === APPLINK.DEBIT_PENDING || (n.statusCode === APPLINK.SUCCESS && amountOf(n.balanceDue) > 0)) {
+    await payments.updateOne(
+      { _id: first._id, status: { $nin: ["PAID", "FULFILLED", "DELIVERED"] } },
+      { $set: { paidAmount: n.paidAmount, failureCode: `PARTIAL:${n.statusCode}`, updatedAt: new Date() } },
+    );
+    log.warn("pay.partial", { paymentId: first._id, statusCode: n.statusCode, paidAmount: n.paidAmount, balanceDue: n.balanceDue });
+    return { outcome: "partial" };
   }
 
   if (n.statusCode !== APPLINK.SUCCESS) {
@@ -302,6 +352,7 @@ export async function settlePayment(n: ChargingNotification): Promise<SettleResu
           phiDays: kb.phiDays,
           safety: kb.safety,
           care: kb.care,
+          ...(kb.approvedBy ? { approvedBy: kb.approvedBy } : {}),
         },
         disease: { name: kb.name, banglish: kb.banglish },
         paidAt: now,
@@ -319,6 +370,8 @@ export async function settlePayment(n: ChargingNotification): Promise<SettleResu
             ...(n.internalTrxId ? { internalTrxId: n.internalTrxId } : {}),
             updatedAt: now,
           },
+          // A partial notification may have left PARTIAL:<code> here.
+          $unset: { failureCode: "" },
         },
         { session },
       );

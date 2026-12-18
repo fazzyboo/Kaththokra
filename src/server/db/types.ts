@@ -10,6 +10,8 @@ import type {
   Prescription,
   Severity,
 } from "@/lib/types";
+import type { PackageInput } from "@/lib/package-types";
+import type { KbSourceKind, KbSourceStatus } from "@/lib/rag-types";
 import type { AdminSession, Subscription } from "@/lib/session";
 import type { UssdNode } from "../ussd/tree";
 
@@ -39,6 +41,26 @@ export type UserDoc = {
   lang: "bn" | "en";
   verifiedAt: Date;
   createdAt: Date;
+  /** Set at sign-up (PATCH /api/me). Users from before sign-up existed have none. */
+  fullName?: string;
+  /** Optional, lower-cased; used for receipts only. */
+  email?: string;
+  /** First time the profile was saved with a name. */
+  profileCompletedAt?: Date;
+  /** bcrypt of SESSION_PEPPER + 4-digit PIN (sign-in by number + PIN). Never returned. */
+  pinHash?: string;
+  /** Set once at sign-up (POST /api/me/kyc). Accounts from before KYC have none. */
+  kyc?: {
+    /** PENDING = format checked only, not checked against government data. */
+    status: "PENDING" | "VERIFIED" | "REJECTED";
+    name: string; // as submitted; fullName can change later
+    nidEnc: string; // AES-256-GCM (server/lib/kyc-crypto.ts)
+    nidHash: string; // keyed hash: one account per NID
+    nidLast4: string;
+    dobEnc: string; // AES-256-GCM of "YYYY-MM-DD"
+    consentAt: Date;
+    submittedAt: Date;
+  };
 };
 
 export type SessionKind = "farmer" | "dealer" | "admin";
@@ -52,13 +74,15 @@ export type SessionDoc = {
 };
 
 /** admin_totp = the second step of admin sign-in (password OK, waiting for the TOTP code). */
-export type OtpPurpose = "verify" | "subscribe" | "dealer" | "admin_totp";
+export type OtpPurpose = "verify" | "subscribe" | "admin_totp";
 
 export type OtpRequestDoc = {
   _id: string; // o-…
   purpose: OtpPurpose;
   msisdn: string;
-  referenceNo: string; // Applink referenceNo, never returned to the client
+  referenceNo: string; // Applink referenceNo, never returned to the client; "local" for our own code
+  /** Own code (number already subscribed, otp/request → E1351): HMAC(requestId:code), never the code. */
+  codeHash?: string;
   attempts: number;
   payload?: Record<string, unknown>;
   app: "farmer" | "dealer"; // which Applink app sent the OTP (verify must use the same one)
@@ -133,6 +157,8 @@ export type TreatmentSnapshot = {
   phiDays: number;
   safety: Tx;
   care: Tx[];
+  /** The agronomist who approved this KB version. Missing = demo data, and labelled so. */
+  approvedBy?: string;
 };
 
 export type PrescriptionDoc = Omit<Prescription, "ref" | "paidAt"> & {
@@ -201,6 +227,43 @@ export type KbDiseaseDoc = KbFreeFields &
     history: KbHistoryEntry[];
     updatedAt: Date;
   };
+
+/** A file, text or image added by an admin for the AI assistant to answer from (RAG). */
+export type KbSourceDoc = {
+  _id: string; // ks-…
+  title: string;
+  kind: KbSourceKind;
+  crop: CropId | null;
+  status: KbSourceStatus;
+  error?: string;
+  enabled: boolean;
+  /** Version of the chunks in use; 0 = never indexed. */
+  rev: number;
+  embedModel?: string;
+  chunks: number;
+  chars: number;
+  /** Extracted (and possibly edited) text; "" until a file has been read. */
+  text: string;
+  mime?: string;
+  fileName?: string;
+  fileBytes?: number;
+  file?: Binary; // the original, up to 4 MB
+  by: string;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+export type KbChunkDoc = {
+  _id?: ObjectId;
+  sourceId: string;
+  rev: number;
+  n: number;
+  text: string;
+  embedding: Binary; // float32 vector, normalized
+};
+
+/** An offer on the farmer page /packages. */
+export type PackageDoc = PackageInput & { _id: string; createdAt: Date; updatedAt: Date }; // pk-…
 
 export type ReviewDoc = {
   _id: string; // RV-…
@@ -320,7 +383,12 @@ export type DealerDoc = {
   shopName: string;
   upazila: string;
   msisdn: string;
-  status: "active" | "paused" | "flagged"; // same values as the admin DealerRow; paused → 403
+  /** pending = signed up, waiting for an admin: can sign in, can't use anything. paused → 403 */
+  status: "pending" | "active" | "paused" | "flagged";
+  /** 4-digit PIN, bcrypt + pepper. Missing on dealers from the OTP era: they set one by signing up again. */
+  pinHash?: string;
+  /** Open PIN reset started by an admin. The code is only kept hashed. */
+  pinReset?: { codeHash: string; expiresAt: Date };
   commissionRate: number;
   fraudFlag: boolean;
   createdAt: Date;

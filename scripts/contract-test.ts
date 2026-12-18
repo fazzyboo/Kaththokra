@@ -8,12 +8,15 @@ import type { ApplinkPath } from "@/server/applink/types";
 /*
   Contract test: every outbound Applink body we build (src/server/applink/bodies.ts, the same
   builders the services use) is POSTed to tools/mock-applink.mjs, the reference mock of the
-  Applink API. Skips with a message when that file doesn't exist.
-    npm run contract-test
-  The mock is started as `node tools/mock-applink.mjs` with PORT set (also passed as argv[2]).
+  Applink API. tools/mock-applink.mjs launches the Applink skill's own mock, unmodified, from
+  APPLINK_SKILL_DIR (a clone of hSenidMobileCPaaS/Applink-as-a-Skill); skips when it isn't set.
+    APPLINK_SKILL_DIR=<clone> npm run contract-test
   To use a mock that is already running, set MOCK_APPLINK_URL=http://host:port instead.
-  A body passes when the mock answers HTTP 2xx with JSON carrying a statusCode. Dummy test
-  credentials are added the way src/server/applink/client.ts adds them. No real number is used.
+  A body passes when the mock answers HTTP 2xx with the endpoint's success code (S1000, or
+  P1003 for caas/direct/debit) AND the mock's GET /__report marks the request OK (field
+  names, casing, wire types, required fields). Warnings from the report are printed.
+  Dummy test credentials are added the way src/server/applink/client.ts adds them. No real
+  number is used.
 */
 
 const MOCK_FILE = resolve(process.cwd(), "tools/mock-applink.mjs");
@@ -35,7 +38,7 @@ async function waitUp(base: string, child: ChildProcess | null) {
   for (let i = 0; i < 50; i++) {
     if (child && child.exitCode !== null) throw new Error(`mock-applink exited with code ${child.exitCode}`);
     try {
-      await fetch(base, { method: "GET", signal: AbortSignal.timeout(500) });
+      await fetch(`${base}/__report`, { method: "GET", signal: AbortSignal.timeout(500) });
       return;
     } catch {
       await new Promise((r) => setTimeout(r, 200));
@@ -65,7 +68,8 @@ async function post(base: string, path: ApplinkPath, body: object): Promise<Outc
     const detail = typeof json?.statusDetail === "string" ? ` ${json.statusDetail}` : "";
     if (!res.ok) return { path, ok: false, status: `HTTP ${res.status} ${code ?? ""}${detail}`, json };
     if (!code) return { path, ok: false, status: `HTTP ${res.status}, no statusCode in response`, json };
-    return { path, ok: true, status: `${code}${detail}`, json };
+    const expected = code === "S1000" || (path === "caas/direct/debit" && code === "P1003");
+    return { path, ok: expected, status: `${code}${detail}`, json };
   } catch (err) {
     return { path, ok: false, status: `request failed: ${(err as Error).message}` };
   }
@@ -85,7 +89,15 @@ async function main() {
   }
 
   try {
-    await waitUp(base, child);
+    try {
+      await waitUp(base, child);
+    } catch (err) {
+      if (child?.exitCode === 2) {
+        console.log("SKIP: Applink skill not found. Set APPLINK_SKILL_DIR (see tools/mock-applink.mjs).");
+        return;
+      }
+      throw err;
+    }
     console.log(`Contract test against ${base}\n`);
     const results: Outcome[] = [];
     const run = async (path: ApplinkPath, body: object) => {
@@ -107,7 +119,7 @@ async function main() {
 
     // Subscription.
     await run("subscription/send", bodies.subscriptionSend(MSISDN, "1"));
-    await run("subscription/getSubscriberChargingInfo", bodies.chargingInfo(MSISDN));
+    await run("subscription/getSubscriberChargingInfo", bodies.chargingInfo([MSISDN]));
     await run("subscription/send", bodies.subscriptionSend(MSISDN, "0"));
 
     // SMS: a GSM-7 prescription-style text and a Bangla (UCS-2) alert.
@@ -118,9 +130,20 @@ async function main() {
     await run("ussd/send", bodies.ussdSend({ sessionId: "ct-session-1", message: "1. Dhan\n2. Alu", end: false, destinationAddress: `tel:${MSISDN}` }));
     await run("ussd/send", bodies.ussdSend({ sessionId: "ct-session-1", message: "Dhonnobad", end: true, destinationAddress: `tel:${MSISDN}` }));
 
+    // The mock's own verdict per request (validation against the Applink catalog).
+    type ReportRow = { service: string | null; path: string; verdict: "OK" | "BAD"; problems: string[]; warnings: string[] };
+    const report = (await (await fetch(`${base}/__report`)).json()) as ReportRow[];
+    const calls = report.filter((r) => r.service !== null);
+    const bad = calls.filter((r) => r.verdict === "BAD");
+    if (calls.some((r) => r.problems.length || r.warnings.length)) console.log("\nMock report:");
+    for (const r of calls) {
+      for (const p of r.problems) console.log(`  BAD  ${r.service}: ${p}`);
+      for (const w of r.warnings) console.log(`  WARN ${r.service}: ${w}`);
+    }
+
     const failed = results.filter((r) => !r.ok);
-    console.log(`\n${results.length - failed.length}/${results.length} passed`);
-    if (failed.length) process.exitCode = 1;
+    console.log(`\n${results.length - failed.length}/${results.length} passed, mock report: ${calls.length - bad.length}/${calls.length} OK`);
+    if (failed.length || bad.length) process.exitCode = 1;
   } finally {
     child?.kill();
   }

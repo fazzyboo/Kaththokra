@@ -26,9 +26,9 @@ import type {
   - caas/otp/verify   → wrong code on attempt 1 (payment=wrong_once), E1308 (low_balance), else S1000.
                         On S1000 POSTs a charging notification to our own /api/callbacks/caas/<token>:
                         ~0.3 s for success, 2 s otherwise, never for slow.
-  - otp/request → referenceNo; otp/verify → wrong for "000000", else REGISTERED
+  - otp/request → referenceNo; otp/verify → wrong for all zeros ("00000"), else REGISTERED
   - sms/send → requestId + messageIds; ussd/send, subscription/send → S1000
-  - subscription/getSubscriberChargingInfo → REGISTERED for every number
+  - subscription/getSubscriberChargingInfo → REGISTERED for every number in subscriberIds
   Nothing here leaves the server except the self-callback.
 */
 
@@ -62,13 +62,13 @@ export async function mockApplink<P extends ApplinkPath>(
 
     case "caas/otp/verify": {
       const b = body as CaasOtpVerifyRequest;
-      if (b.otp === "000000") return wrongOtp();
+      if (/^0+$/.test(b.otp)) return wrongOtp();
       if (sc.payment === "wrong_once") {
         // Persistent attempt counter so it works across serverless instances.
         const { count } = await hitRateLimit(`mock-caas-otp:${b.referenceNo}`, 1, 3600);
         if (count === 1) return wrongOtp();
       }
-      if (sc.payment === "low_balance") return { statusCode: APPLINK.LOW_BALANCE, statusDetail: "Insufficient balance (mock)" };
+      if (sc.payment === "low_balance") return { statusCode: APPLINK.CHARGING_ERROR, statusDetail: "Insufficient balance (mock)" };
       if (sc.payment !== "slow") scheduleChargingNotification(b.referenceNo, sc.payment === "success" ? 300 : 2000);
       return ok();
     }
@@ -82,7 +82,7 @@ export async function mockApplink<P extends ApplinkPath>(
 
     case "otp/verify": {
       const b = body as OtpVerifyRequest;
-      if (b.otp === "000000") return wrongOtp();
+      if (/^0+$/.test(b.otp)) return wrongOtp();
       return ok({ subscriptionStatus: "REGISTERED", subscriberId: state.otps.get(b.referenceNo) ?? "tel:unknown" });
     }
 
@@ -95,8 +95,15 @@ export async function mockApplink<P extends ApplinkPath>(
       return ok({ baseSize: "0" });
 
     case "subscription/getSubscriberChargingInfo": {
-      const b = body as { subscriberId: string };
-      return ok({ subscriberId: b.subscriberId, subscriptionStatus: "REGISTERED" });
+      const b = body as { subscriberIds: string[] };
+      return ok({
+        destinationResponses: b.subscriberIds.map((subscriberId) => ({
+          subscriberId,
+          subscriptionStatus: "REGISTERED",
+          statusCode: APPLINK.SUCCESS,
+          statusDetail: "Request was successfully processed",
+        })),
+      });
     }
 
     case "sms/send": {

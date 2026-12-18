@@ -111,7 +111,8 @@ export const KB_PAID: Record<string, KbPaidFields> = {
 
 /**
  * Full KB docs: free fields from src/lib/data.ts + paid fields above.
- * kbVersion and approvedBy/At come from data.ts; every entry is seeded as "published".
+ * Every entry is seeded as "published" without an approver, so the app labels it as demo data
+ * until an agronomist approves a version in the admin console.
  * Throws if a disease in data.ts has no paid entry (or vice versa).
  */
 export function buildKbDocs(now = new Date()): KbDiseaseDoc[] {
@@ -138,8 +139,6 @@ export function buildKbDocs(now = new Date()): KbDiseaseDoc[] {
       ...KB_PAID[d.code],
       kbVersion: d.kbVersion,
       kbStatus: "published",
-      ...(d.approvedBy ? { approvedBy: d.approvedBy } : {}),
-      ...(d.approvedAt ? { approvedAt: d.approvedAt } : {}),
       history: [{ kbVersion: d.kbVersion, kbStatus: "published", by: "seed", at: now, note: "Initial seed from src/lib/data.ts" }],
       updatedAt: now,
     };

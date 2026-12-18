@@ -1,6 +1,8 @@
+import { after } from "next/server";
 import { z } from "zod";
-import { applinkAck, assertCallbackToken } from "@/server/http/callbacks";
-import { readJson, wrap } from "@/server/http/handler";
+import { acceptCallback, applinkAck } from "@/server/http/callbacks";
+import { wrap } from "@/server/http/handler";
+import { log } from "@/server/lib/log";
 import { handleUssdCallback } from "@/server/services/ussd";
 
 export const runtime = "nodejs";
@@ -14,13 +16,19 @@ const Body = z
     sourceAddress: z.string().min(1).max(64),
     message: z.string().max(200).default(""),
     requestId: str.optional().default(""),
+    applicationId: z.string().max(100).optional(),
   })
   .passthrough();
 
-/** Applink USSD mo-init / mo-cont. Replies with /ussd/send first, then answers S1000 (no after()). */
+/**
+ * Applink USSD mo-init / mo-cont. Acknowledges S1000 at once; the screen goes out as a
+ * separate /ussd/send in after() (the ack is not the reply). Deduped on sessionId:requestId.
+ */
 export const POST = wrap<{ token: string }>(async (req, { params }) => {
-  assertCallbackToken(params.token, "ussd");
-  const body = await readJson(req, Body);
-  await handleUssdCallback(body);
+  const accepted = await acceptCallback(req, params.token, "ussd", Body);
+  if (accepted.ok) {
+    const body = accepted.body;
+    after(() => handleUssdCallback(body).catch((err) => log.error("ussd.callback_failed", { err })));
+  }
   return applinkAck();
 });

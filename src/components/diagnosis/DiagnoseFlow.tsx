@@ -7,14 +7,16 @@ import { CropGlyph } from "@/components/CropGlyph";
 import { Button } from "@/components/ui/Button";
 import { Notice, Steps } from "@/components/ui/Display";
 import { Checkbox } from "@/components/ui/Form";
+import { RetryButton } from "./DiagnosisResult";
 import { Icon } from "@/components/ui/Icon";
 import type { IconName } from "@/components/ui/Icon";
-import { diagnose } from "@/lib/api";
+import { diagnose, isApiError } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { CROPS } from "@/lib/data";
 import { useT } from "@/lib/i18n";
-import { SAMPLE_LEAF, prepareImage } from "@/lib/image";
 import { useSession } from "@/lib/session";
+import { prepareImage, sampleLeafBlob } from "@/lib/image";
+import type { ImageError } from "@/lib/image";
 import type { CropId } from "@/lib/types";
 
 type Stage = "crop" | "photo" | "analyzing";
@@ -27,13 +29,17 @@ export function DiagnoseFlow({ resultBase, dealer }: { resultBase: string; deale
   const { t, n } = useT();
   const router = useRouter();
   const params = useSearchParams();
-  const { scenario } = useSession();
+  // Dealer mode: the server records the shop from the dealer cookie; send its upazila for the heatmap.
+  const { dealer: dealerSession } = useSession();
   const preset = params?.get("crop") as CropId | null;
 
   const [stage, setStage] = useState<Stage>(preset && CROPS.some((c) => c.id === preset) ? "photo" : "crop");
   const [crop, setCrop] = useState<CropId | null>(preset && CROPS.some((c) => c.id === preset) ? preset : null);
-  const [photo, setPhoto] = useState<{ url: string; bytes?: number } | null>(null);
+  const [photo, setPhoto] = useState<{ url: string; blob: Blob; bytes?: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** set when the diagnose call failed for a reason a plain retry may fix */
+  const [canRetry, setCanRetry] = useState(false);
+  const [loadingSample, setLoadingSample] = useState(false);
   const [consent, setConsent] = useState(false);
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
@@ -49,18 +55,55 @@ export function DiagnoseFlow({ resultBase, dealer }: { resultBase: string; deale
     e.target.value = "";
     if (!file) return;
     setError(null);
+    setCanRetry(false);
     const res = await prepareImage(file);
-    if (res === "type") setError(t("শুধু JPG, PNG বা WebP ছবি দিন।", "Use a JPG, PNG or WebP photo."));
-    else if (res === "size") setError(t("ছবিটি ৫ MB-এর বেশি। ছোট ছবি দিন।", "The photo is over 5 MB. Use a smaller one."));
-    else if (res === "decode") setError(t("ছবিটি খোলা যায়নি। আবার তুলুন।", "Couldn't open the photo. Take it again."));
-    else setPhoto({ url: res.url, bytes: res.bytes });
+    if (typeof res === "string") setError(imageError(res));
+    else setPhoto({ url: res.url, blob: res.blob, bytes: res.bytes });
+  };
+
+  const imageError = (e: ImageError) =>
+    e === "type"
+      ? t("শুধু JPG, PNG বা WebP ছবি দিন।", "Use a JPG, PNG or WebP photo.")
+      : e === "size"
+        ? t("ছবিটি ৫ MB-এর বেশি। ছোট ছবি দিন।", "The photo is over 5 MB. Use a smaller one.")
+        : t("ছবিটি খোলা যায়নি। আবার তুলুন।", "Couldn't open the photo. Take it again.");
+
+  const pickSample = async () => {
+    setError(null);
+    setCanRetry(false);
+    setLoadingSample(true);
+    const res = await sampleLeafBlob();
+    setLoadingSample(false);
+    if (typeof res === "string") setError(imageError(res));
+    else setPhoto({ url: res.url, blob: res.blob });
   };
 
   const run = async () => {
-    if (!crop) return;
+    if (!crop || !photo) return;
+    setError(null);
+    setCanRetry(false);
     setStage("analyzing");
-    const d = await diagnose(crop, scenario.diagnosis, { dealer });
-    router.replace(`${resultBase}/${d.id}`);
+    try {
+      const d = await diagnose(crop, photo.blob, { consent, upazila: dealer ? dealerSession?.upazila : undefined });
+      router.replace(`${resultBase}/${d.id}`);
+    } catch (e) {
+      setStage("photo");
+      const code = isApiError(e) ? e.code : "";
+      if (code === "GEMINI_BUSY") {
+        setError(t("ব্যস্ত, এক মিনিট পরে আবার চেষ্টা করুন", "Busy, try again in a minute"));
+      } else if (code === "RATE_LIMITED") {
+        setError(t("অনেকবার চেষ্টা হয়েছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।", "Too many tries. Please wait a little and try again."));
+      } else if (isApiError(e) && e.status === 413) {
+        setError(t("ছবিটি অনেক বড়। আবার তুলুন।", "The photo is too large. Take it again."));
+      } else {
+        setError(
+          isApiError(e) && (e.code === "NETWORK" || e.code === "TIMEOUT")
+            ? t("ইন্টারনেট সংযোগ নেই। সংযোগ দেখে আবার চেষ্টা করুন।", "No internet connection. Check it and try again.")
+            : t("রোগ খোঁজা যায়নি। আবার চেষ্টা করুন।", "Couldn't check the leaf. Please try again."),
+        );
+        setCanRetry(true);
+      }
+    }
   };
 
   const stepLabels = [t("ফসল", "Crop"), t("ছবি", "Photo"), t("ফলাফল", "Result")];
@@ -137,7 +180,7 @@ export function DiagnoseFlow({ resultBase, dealer }: { resultBase: string; deale
                 <Button size="lg" variant="secondary" icon="image" block onClick={() => galleryRef.current?.click()}>
                   {t("গ্যালারি থেকে নিন", "Choose from gallery")}
                 </Button>
-                <button onClick={() => setPhoto({ url: SAMPLE_LEAF })} className="py-2 text-sm text-ink-3 underline underline-offset-2">
+                <button onClick={pickSample} disabled={loadingSample} className="py-2 text-sm text-ink-3 underline underline-offset-2 disabled:opacity-60">
                   {t("ক্যামেরা নেই? নমুনা ছবি দিয়ে দেখুন", "No camera? Try a sample photo")}
                 </button>
               </div>
@@ -150,7 +193,11 @@ export function DiagnoseFlow({ resultBase, dealer }: { resultBase: string; deale
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={photo.url} alt={t("আপনার তোলা পাতার ছবি", "Your leaf photo")} className="aspect-[4/3] w-full object-cover" />
                 <button
-                  onClick={() => setPhoto(null)}
+                  onClick={() => {
+                    setPhoto(null);
+                    setError(null);
+                    setCanRetry(false);
+                  }}
                   className="absolute right-3 top-3 flex h-9 items-center gap-1.5 rounded-full bg-paper/95 px-3 text-sm font-medium text-ink"
                 >
                   <Icon name="refresh" size={16} />
@@ -165,8 +212,8 @@ export function DiagnoseFlow({ resultBase, dealer }: { resultBase: string; deale
               <div className="mt-5">
                 <Checkbox id="consent" checked={consent} onChange={setConsent}>
                   {t(
-                    "ছবিটি ১৮০ দিন রাখা যাবে, যাতে কাঠঠোকরা আরও ভালো শিখতে পারে। (ঐচ্ছিক)",
-                    "Keep this photo for 180 days to help Kaththokra learn. (Optional)",
+                    "ছবিটি Google-এর AI (Gemini) দিয়ে পরীক্ষা করা হয়। টিক দিলে ছবিটি ১৮০ দিন রাখা হবে, যাতে কাঠঠোকরা আরও ভালো শিখতে পারে; না দিলে ৭ দিন পরে মুছে ফেলা হবে। (ঐচ্ছিক)",
+                    "The photo is checked by Google's AI (Gemini). Tick to keep it for 180 days to help Kaththokra learn; otherwise it is deleted after 7 days. (Optional)",
                   )}
                 </Checkbox>
               </div>
@@ -178,9 +225,10 @@ export function DiagnoseFlow({ resultBase, dealer }: { resultBase: string; deale
           )}
 
           {error ? (
-            <Notice tone="alarm" className="mt-4">
-              {error}
-            </Notice>
+            <div className="mt-4 space-y-3">
+              <Notice tone="alarm">{error}</Notice>
+              {canRetry && photo ? <RetryButton onClick={run} /> : null}
+            </div>
           ) : null}
         </section>
       ) : null}

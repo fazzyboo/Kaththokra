@@ -1,39 +1,54 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { CropGlyph } from "@/components/CropGlyph";
-import { NumberVerify } from "@/components/farmer/NumberVerify";
+import { RetryButton } from "@/components/diagnosis/DiagnosisResult";
+import { AuthFlow } from "@/components/auth/AuthFlow";
 import { PageHeader } from "@/components/farmer/Shell";
 import { LinkButton } from "@/components/ui/Button";
-import { Badge, EmptyState, Panel } from "@/components/ui/Display";
+import { Badge, EmptyState, Notice, Panel, Skeleton } from "@/components/ui/Display";
 import { Icon } from "@/components/ui/Icon";
-import { sessionPrescriptions } from "@/lib/api";
-import { PRESCRIPTIONS, cropName, disease } from "@/lib/data";
+import { getMyPrescriptions, isApiError } from "@/lib/api";
+import { cropName, disease } from "@/lib/data";
 import { useT } from "@/lib/i18n";
-import { maskMsisdn } from "@/lib/phone";
 import { useSession } from "@/lib/session";
 import type { Prescription } from "@/lib/types";
 
 export default function PrescriptionsPage() {
   const { t, d, date } = useT();
-  const { ready, msisdn, signOut } = useSession();
-  const [list, setList] = useState<Prescription[]>([]);
+  const { ready, msisdnMasked, profileComplete, signOut, refreshFarmer } = useSession();
+  /** undefined = loading, null = failed */
+  const [list, setList] = useState<Prescription[] | null | undefined>(undefined);
+
+  const load = useCallback(async () => {
+    setList(undefined);
+    try {
+      setList(await getMyPrescriptions());
+    } catch (e) {
+      // Session expired on the server: reload it, which brings back the verify step.
+      if (isApiError(e) && e.status === 401) await refreshFarmer().catch(() => undefined);
+      setList(null);
+    }
+  }, [refreshFarmer]);
 
   useEffect(() => {
-    if (msisdn) setList([...sessionPrescriptions(), ...PRESCRIPTIONS]);
-  }, [msisdn]);
+    if (msisdnMasked && profileComplete) void load();
+  }, [msisdnMasked, profileComplete, load]);
 
   if (!ready) return null;
 
-  if (!msisdn)
+  // Signed out, or signed in but sign-up not finished (AuthFlow then shows "About you").
+  if (!msisdnMasked || !profileComplete)
     return (
       <div>
         <PageHeader
           title={t("আমার প্রেসক্রিপশন", "My prescriptions")}
-          subtitle={t("আগের প্রেসক্রিপশন দেখতে আপনার নম্বর একবার যাচাই করুন।", "Verify your number once to see past prescriptions.")}
+          subtitle={t("আগের প্রেসক্রিপশন দেখতে সাইন ইন করুন। শুধু বাংলালিংক নম্বর, SMS-এ কোড আসবে।", "Sign in to see past prescriptions. Banglalink numbers only; the code comes by SMS.")}
         />
-        <NumberVerify cta={t("যাচাই করে দেখুন", "Verify and show")} />
+        <div className="lg:max-w-lg">
+          <AuthFlow next="/prescriptions" compact onDone={() => undefined} />
+        </div>
       </div>
     );
 
@@ -43,14 +58,24 @@ export default function PrescriptionsPage() {
         title={t("আমার প্রেসক্রিপশন", "My prescriptions")}
         subtitle={
           <span className="flex items-center gap-2">
-            {d(maskMsisdn(msisdn))}
-            <button onClick={signOut} className="text-sm text-ink-3 underline underline-offset-2">
+            {d(msisdnMasked)}
+            <button onClick={() => void signOut("farmer").catch(() => undefined)} className="text-sm text-ink-3 underline underline-offset-2">
               {t("অন্য নম্বর", "Use another number")}
             </button>
           </span>
         }
       />
-      {list.length === 0 ? (
+      {list === undefined ? (
+        <div className="space-y-3">
+          <Skeleton className="h-20 w-full" />
+          <Skeleton className="h-20 w-full" />
+        </div>
+      ) : list === null ? (
+        <div className="space-y-4">
+          <Notice tone="alarm">{t("প্রেসক্রিপশন আনা যায়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।", "Couldn't load your prescriptions. Check your internet and try again.")}</Notice>
+          <RetryButton onClick={() => void load()} />
+        </div>
+      ) : list.length === 0 ? (
         <EmptyState
           icon="file"
           title={t("এখনো কোনো প্রেসক্রিপশন নেই", "No prescriptions yet")}
@@ -58,11 +83,11 @@ export default function PrescriptionsPage() {
           action={<LinkButton href="/diagnose" icon="camera">{t("রোগ নির্ণয়", "Diagnose")}</LinkButton>}
         />
       ) : (
-        <Panel className="divide-y divide-line overflow-hidden">
+        <Panel className="divide-y divide-line overflow-hidden lg:grid lg:grid-cols-2 lg:gap-4 lg:divide-y-0 lg:rounded-none lg:border-0">
           {list.map((rx) => {
             const dis = disease(rx.diseaseCode);
             return (
-              <Link key={rx.ref} href={`/prescriptions/${rx.ref}`} className="flex items-center gap-3.5 px-4 py-4 hover:bg-mist/70">
+              <Link key={rx.ref} href={`/prescriptions/${rx.ref}`} className="flex items-center gap-3.5 px-4 py-4 hover:bg-mist/70 lg:rounded-sheet lg:border lg:border-line">
                 <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-mist">
                   <CropGlyph crop={rx.crop} size={32} />
                 </span>

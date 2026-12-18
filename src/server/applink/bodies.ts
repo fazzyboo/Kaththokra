@@ -42,7 +42,11 @@ export const bodies = {
 
   subscriptionSend: (msisdn: string, action: "1" | "0"): SubscriptionSendRequest => ({ subscriberId: toApplink(msisdn), action }),
 
-  chargingInfo: (msisdn: string): ChargingInfoRequest => ({ subscriberId: toApplink(msisdn) }),
+  /** Up to 10 numbers per call (subscriberIds is an array). */
+  chargingInfo: (msisdns: string[]): ChargingInfoRequest => {
+    if (msisdns.length === 0 || msisdns.length > 10) throw new Error("chargingInfo takes 1–10 numbers");
+    return { subscriberIds: msisdns.map(toApplink) };
+  },
 
   smsSend: (msisdn: string, message: string): SmsSendRequest => ({
     version: "1.0",
@@ -53,6 +57,7 @@ export const bodies = {
 
   /** destinationAddress is passed through exactly as the USSD callback's sourceAddress. */
   ussdSend: (i: { sessionId: string; message: string; end: boolean; destinationAddress: string }): UssdSendRequest => ({
+    version: "1.0",
     sessionId: i.sessionId,
     message: i.message,
     ussdOperation: i.end ? "mt-fin" : "mt-cont",

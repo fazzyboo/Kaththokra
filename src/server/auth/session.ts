@@ -5,7 +5,7 @@ import type { AdminSession } from "@/lib/session";
 import { col } from "../db/collections";
 import type { AdminDoc, DealerDoc, SessionDoc, SessionKind, UserDoc } from "../db/types";
 import { sessionPepper } from "../env";
-import { forbidden, unauthorized } from "../http/errors";
+import { AppError, forbidden, unauthorized } from "../http/errors";
 import { newSessionToken } from "../lib/ids";
 
 /*
@@ -98,21 +98,30 @@ export async function optionalDealer(): Promise<DealerAuth | null> {
   return dealer ? { session, dealer } : null;
 }
 
-export async function requireDealer(): Promise<DealerAuth> {
+/** A signed-in dealer, also one who still waits for approval (GET /api/dealer/me only). */
+export async function requireDealerSession(): Promise<DealerAuth> {
   const auth = await optionalDealer();
   if (!auth) throw unauthorized("Dealer sign-in required");
   if (auth.dealer.status === "paused") throw forbidden("Dealer account is paused");
   return auth;
 }
 
+/** An approved dealer. Every dealer feature uses this. */
+export async function requireDealer(): Promise<DealerAuth> {
+  const auth = await requireDealerSession();
+  if (auth.dealer.status === "pending") throw new AppError("DEALER_PENDING", "Dealer account is waiting for approval", 403);
+  return auth;
+}
+
 /**
  * For farmer-facing routes the dealer app also uses (diagnose, review, pay): the dealer
- * session if any, 403 if that dealer is paused, null without a dealer cookie.
+ * session if any, 403 if that dealer is paused, null without a dealer cookie. A dealer who
+ * waits for approval is null too: no dealer limits, attribution or commission.
  */
 export async function dealerActor(): Promise<DealerAuth | null> {
   const auth = await optionalDealer();
   if (auth && auth.dealer.status === "paused") throw forbidden("Dealer account is paused");
-  return auth;
+  return auth?.dealer.status === "pending" ? null : auth;
 }
 
 export type AdminRole = AdminSession["role"];

@@ -4,19 +4,21 @@ import { Mark } from "@/components/Brand";
 import { PageHeader } from "@/components/farmer/Shell";
 import { LinkButton } from "@/components/ui/Button";
 import { Panel } from "@/components/ui/Display";
-import { PRICE_RX, PRICE_SUB_MONTHLY } from "@/lib/data";
+
+import { useConfig } from "@/lib/config";
 import { useT } from "@/lib/i18n";
 
 export default function AboutPage() {
   const { t, tk, d } = useT();
+  const { priceRx, priceSubMonthly } = useConfig();
   const steps = [
     { bn: "পাতার ছবি তুলুন বা বাটন ফোনে লক্ষণ বাছুন", en: "Photograph the leaf, or pick symptoms on a button phone" },
-    { bn: "রোগের নাম ও নিশ্চয়তা দেখুন, বিনামূল্যে", en: "See the disease name and confidence, free" },
-    { bn: `চাইলে ${tk(PRICE_RX)}-এ ওষুধ, মাত্রা ও সময় SMS-এ নিন`, en: `If you want, get the spray, dose and timing by SMS for ${tk(PRICE_RX)}` },
+    { bn: "Google-এর AI (Gemini) ছবি দেখে; রোগের নাম ও নিশ্চয়তা দেখুন, বিনামূল্যে", en: "Google's AI (Gemini) reads the photo; see the disease name and confidence, free" },
+    { bn: `চাইলে ${tk(priceRx)}-এ ওষুধ, মাত্রা ও সময় SMS-এ নিন`, en: `If you want, get the spray, dose and timing by SMS for ${tk(priceRx)}` },
   ];
   return (
     <div>
-      <PageHeader back="/" />
+      <PageHeader back="/home" />
       <Mark size={56} />
       <h1 className="mt-4 font-display text-[2.1rem] leading-tight">{t("কাঠঠোকরা", "Kaththokra")}</h1>
       <p className="mt-3 text-[1.05rem] leading-relaxed text-ink-2">
@@ -40,9 +42,9 @@ export default function AboutPage() {
       <Panel className="divide-y divide-line">
         {[
           { bn: "অনিশ্চিত হলে কখনো টাকা কাটি না", en: "We never charge when we're unsure" },
-          { bn: "প্রতিটি মাত্রা কৃষিবিদের অনুমোদিত", en: "Every dose is approved by an agronomist" },
+          { bn: "এখনকার চিকিৎসার তথ্য ডেমো; আসল ব্যবহারের আগে কৃষিবিদ প্রতিটি মাত্রা অনুমোদন করবেন", en: "Today's treatments are demo data; an agronomist must approve every dose before real use" },
           { bn: "শুধু সক্রিয় উপাদানের নাম, কোনো ব্র্যান্ডের প্রচার নয়", en: "Active ingredients only, no brand promotion" },
-          { bn: "আপনার নম্বর গোপন রাখা হয়, ছবি রাখা হয় শুধু অনুমতি নিয়ে", en: "Your number stays private; photos are kept only with consent" },
+          { bn: "লগে আপনার নম্বর মাস্ক করা থাকে; ছবি ১৮০ দিন রাখা হয় শুধু অনুমতি নিয়ে", en: "Your number is masked in our logs; photos are kept 180 days only with consent" },
         ].map((p) => (
           <p key={p.en} className="px-4 py-3 text-[0.98rem]">
             {t(p.bn, p.en)}
@@ -54,8 +56,8 @@ export default function AboutPage() {
       <Panel className="divide-y divide-line">
         {[
           { k: t("রোগের নাম ও নিশ্চয়তা", "Disease name and confidence"), v: t("বিনামূল্যে", "Free") },
-          { k: t("প্রেসক্রিপশন SMS", "Prescription SMS"), v: tk(PRICE_RX) },
-          { k: t("রোগের সতর্কবার্তা", "Disease alerts"), v: t(`${tk(PRICE_SUB_MONTHLY)}/মাস`, `${tk(PRICE_SUB_MONTHLY)}/month`) },
+          { k: t("প্রেসক্রিপশন SMS", "Prescription SMS"), v: tk(priceRx) },
+          { k: t("রোগের সতর্কবার্তা", "Disease alerts"), v: t(`${tk(priceSubMonthly)}/মাস`, `${tk(priceSubMonthly)}/month`) },
           { k: t("প্রেসক্রিপশন আবার পাঠানো", "Re-sending a prescription"), v: t("বিনামূল্যে", "Free") },
         ].map((r) => (
           <div key={r.k} className="flex justify-between px-4 py-3">

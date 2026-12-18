@@ -168,24 +168,26 @@ export type PrescriptionSmsInput = {
   crop: CropId;
   amount: number;
   banglish: string;
-  treatment: Pick<TreatmentSnapshot, "activeIngredient" | "dose" | "timing" | "phiDays">;
+  treatment: Pick<TreatmentSnapshot, "activeIngredient" | "dose" | "timing" | "phiDays" | "approvedBy">;
 };
 
 const cropEn = (crop: CropId): string => (CROPS.find((c) => c.id === crop)?.name as Tx | undefined)?.en ?? crop;
 
 /**
  * The Banglish SMS that PrescriptionView shows today (smsBanglish), made GSM-7 safe.
+ * Starts with "DEMO DATA" until an agronomist has approved the treatment.
  * Asserts ≤ 3 segments; if a long KB entry overflows, drops the timing line (the app shows it).
  */
 export function prescriptionSms(i: PrescriptionSmsInput): string {
   const t = i.treatment;
+  const demo = t.approvedBy ? "" : "DEMO DATA. ";
   const full = toGsmFriendly(
-    `${i.banglish} (${cropEn(i.crop)}). Osudh: ${t.activeIngredient.en}. Matra: ${t.dose.en}. ${t.timing.en}. Fosol tolar ${t.phiDays} din age sesh spray. Mask-glove porun. Label porun. Ref ${i.ref}. Tk${i.amount} paid.`,
+    `${demo}${i.banglish} (${cropEn(i.crop)}). Osudh: ${t.activeIngredient.en}. Matra: ${t.dose.en}. ${t.timing.en}. Fosol tolar ${t.phiDays} din age sesh spray. Mask-glove porun. Label porun. Ref ${i.ref}. Tk${i.amount} paid.`,
   );
   if (smsSegments(full).segments <= MAX_PRESCRIPTION_SEGMENTS) return full;
 
   const short = toGsmFriendly(
-    `${i.banglish} (${cropEn(i.crop)}). Osudh: ${t.activeIngredient.en}. Matra: ${t.dose.en}. Fosol tolar ${t.phiDays} din age sesh spray. Mask-glove porun. Ref ${i.ref}. Tk${i.amount} paid.`,
+    `${demo}${i.banglish} (${cropEn(i.crop)}). Osudh: ${t.activeIngredient.en}. Matra: ${t.dose.en}. Fosol tolar ${t.phiDays} din age sesh spray. Mask-glove porun. Ref ${i.ref}. Tk${i.amount} paid.`,
   );
   const seg = smsSegments(short).segments;
   log.warn("sms.prescription_too_long", { ref: i.ref, segments: seg });

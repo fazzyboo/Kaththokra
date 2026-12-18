@@ -28,6 +28,8 @@ const Schema = z
     GEMINI_API_KEY: opt,
     GEMINI_MODEL: opt,
     GEMINI_FALLBACK_MODEL: opt,
+    /** off = the assistant answers from the knowledge base only (Google Search is billed per query). */
+    GEMINI_WEB_SEARCH: z.preprocess(empty, z.enum(["on", "off"]).default("on")),
 
     // Applink
     APPLINK_MODE: z.preprocess(empty, z.enum(["live", "mock"]).default("mock")),
@@ -44,6 +46,8 @@ const Schema = z
     /** Set by Vercel for its own cron requests (Authorization: Bearer <CRON_SECRET>). */
     CRON_SECRET: opt,
     SESSION_PEPPER: opt,
+    /** 32 random bytes, base64url. Encrypts NID data: never change it once real data is stored. */
+    KYC_KEY: z.preprocess(empty, z.string().regex(/^[A-Za-z0-9_-]{43}$/, "must be 32 bytes in base64url").optional()),
   })
   .superRefine((e, ctx) => {
     const need = (key: keyof typeof e, why: string) => {
@@ -62,6 +66,7 @@ const Schema = z
     if (e.NODE_ENV === "production") {
       need("JOBS_SECRET", "NODE_ENV=production");
       need("SESSION_PEPPER", "NODE_ENV=production");
+      need("KYC_KEY", "NODE_ENV=production");
       need("CALLBACK_TOKEN", "NODE_ENV=production");
     }
     if (e.NEXT_PUBLIC_DEMO_MODE && (e.GEMINI_MODE === "live" || e.APPLINK_MODE === "live")) {
@@ -104,6 +109,13 @@ export function jobsSecrets(): string[] {
 /** Pepper mixed into session-token hashes. Required in production; fixed dev value otherwise. */
 export function sessionPepper(): string {
   return getEnv().SESSION_PEPPER ?? "dev-pepper-not-for-production";
+}
+
+/** No dev fallback: real NIDs must never be stored under a key that is in the source code. */
+export function kycKey(): Buffer {
+  const key = getEnv().KYC_KEY;
+  if (!key) throw new EnvError(["KYC_KEY: required to save NID data"]);
+  return Buffer.from(key, "base64url");
 }
 
 let cached: Env | null = null;

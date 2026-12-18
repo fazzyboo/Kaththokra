@@ -2,7 +2,7 @@ import "server-only";
 import { UPAZILAS } from "@/lib/data";
 import { applink } from "../applink/client";
 import { bodies } from "../applink/bodies";
-import { APPLINK, ApplinkError } from "../applink/errors";
+import { ApplinkError, isLowBalance } from "../applink/errors";
 import { col, cols } from "../db/collections";
 import type { ApplinkLogDoc } from "../db/types";
 import { AppError } from "../http/errors";
@@ -17,6 +17,7 @@ import { prescriptionSms, sendSms } from "./messaging";
 import { initiatePayment, submitPaymentOtp } from "./payment";
 import { getSettings } from "./settings";
 import { subscribeBySms } from "./subscription";
+import { APPLINK_OTP_LENGTH } from "@/lib/otp";
 
 /*
   USSD state machine (BACKEND_PLAN.md §6; spec = src/app/(farmer)/ussd/page.tsx).
@@ -97,7 +98,7 @@ async function step(stack: UssdNode[], v: string, ctx: Ctx): Promise<Step | null
           const { paymentId } = await initiatePayment(d.id, ctx.msisdn, { userId: ctx.userId, scenario: ctx.scenario });
           return push(stack, { id: "OTP_WAIT", name: node.name, paymentId });
         } catch (err) {
-          if (err instanceof ApplinkError && err.code === APPLINK.LOW_BALANCE) return fin(stack, MSG.lowBalance);
+          if (err instanceof ApplinkError && isLowBalance(err.code)) return fin(stack, MSG.lowBalance);
           if (err instanceof AppError && err.code === "NOT_PAYABLE") return fin(stack, MSG.notPayable);
           log.warn("ussd.pay_init_failed", { msisdn: maskMsisdn(ctx.msisdn), err: (err as Error).message });
           return fin(stack, MSG.payBusy);
@@ -116,7 +117,7 @@ async function step(stack: UssdNode[], v: string, ctx: Ctx): Promise<Step | null
     }
 
     case "OTP_WAIT": {
-      if (!/^\d{6}$/.test(v)) return null;
+      if (v.length !== APPLINK_OTP_LENGTH || !/^\d+$/.test(v)) return null;
       try {
         await submitPaymentOtp(node.paymentId, v, { scenario: ctx.scenario });
         return { ...fin(stack, MSG.paidOk), paymentAccepted: node.paymentId };
@@ -129,7 +130,7 @@ async function step(stack: UssdNode[], v: string, ctx: Ctx): Promise<Step | null
           if (err.code === "LOCKED") return fin(stack, MSG.locked);
           if (err.code === "EXPIRED") return fin(stack, MSG.expired);
         }
-        if (err instanceof ApplinkError && err.code === APPLINK.LOW_BALANCE) return fin(stack, MSG.lowBalance);
+        if (err instanceof ApplinkError && isLowBalance(err.code)) return fin(stack, MSG.lowBalance);
         log.warn("ussd.otp_failed", { paymentId: node.paymentId, err: (err as Error).message });
         return fin(stack, MSG.payBusy);
       }

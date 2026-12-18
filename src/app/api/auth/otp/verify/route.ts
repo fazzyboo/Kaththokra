@@ -11,7 +11,7 @@ const Body = z.object({
   code: z.string().regex(/^\d{4,8}$/, "code must be 4–8 digits"),
 });
 
-/** POST /api/auth/otp/verify { requestId, code } → { msisdnMasked } + kk_f cookie (90 d) */
+/** POST /api/auth/otp/verify { requestId, code } → { msisdnMasked, isNewUser, profileComplete } + kk_f cookie (90 d) */
 export const POST = wrap(async (req) => {
   const { requestId, code } = await readJson(req, Body);
   return signInFarmer(requestId, code, getScenario(req));

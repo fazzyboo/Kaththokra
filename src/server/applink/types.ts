@@ -32,7 +32,8 @@ export type DebitRequest = {
   subscriberId: string; // tel:880…
   Currency: "BDT";
 };
-export type DebitResponse = ApplinkStatus & { requestCorrelator: string; internalTrxId: string };
+/** Fields other than statusCode/statusDetail may be missing on a failure: read with a default. */
+export type DebitResponse = ApplinkStatus & { requestCorrelator?: string; internalTrxId?: string; externalTrxId?: string; timeStamp?: string };
 
 export type CaasOtpVerifyRequest = {
   referenceNo: string; // requestCorrelator from debit
@@ -50,27 +51,42 @@ export type ChargingNotification = {
   TotalAmount: string;
   balanceDue: string;
   statusCode: string;
+  statusDetail?: string;
+  currency?: string;
+  version?: string;
   timeStamp?: string;
 };
 
 // ---------- Subscriber OTP ----------
-export type OtpRequestRequest = { subscriberId: string; applicationMetaData: { client: "WEBAPP" } };
-export type OtpRequestResponse = ApplinkStatus & { referenceNo: string };
+export type OtpRequestRequest = {
+  subscriberId: string;
+  applicationHash?: string;
+  applicationMetaData?: { client: string; device?: string; os?: string; appCode?: string };
+};
+export type OtpRequestResponse = ApplinkStatus & { referenceNo?: string };
 
 export type OtpVerifyRequest = { referenceNo: string; otp: string };
-export type OtpVerifyResponse = ApplinkStatus & { subscriptionStatus: string; subscriberId: string };
+export type OtpVerifyResponse = ApplinkStatus & { subscriptionStatus?: string; subscriberId?: string };
 
 // ---------- Subscription ----------
 export type SubscriptionSendRequest = { subscriberId: string; action: "1" | "0" };
-export type SubscriptionSendResponse = ApplinkStatus & { subscriptionStatus: string };
+/** Decide register/unregister from subscriptionStatus, not from an error code. */
+export type SubscriptionSendResponse = ApplinkStatus & { subscriptionStatus?: string };
 
-/** Shape to confirm against the official docs (see APPLINK_CONTRACTS.md). */
 export type QueryBaseRequest = Record<string, never>;
-export type QueryBaseResponse = ApplinkStatus & { baseSize: string };
+/** baseSize arrives as a string; accept a bare number too. */
+export type QueryBaseResponse = ApplinkStatus & { baseSize?: string | number };
 
-/** Shape to confirm against the official docs (see APPLINK_CONTRACTS.md). */
-export type ChargingInfoRequest = { subscriberId: string };
-export type ChargingInfoResponse = ApplinkStatus & { subscriberId: string; subscriptionStatus: string; lastChargedDate?: string };
+/** subscriberIds (plural, array, max 10). Every other endpoint uses singular subscriberId. */
+export type ChargingInfoRequest = { subscriberIds: string[] };
+export type ChargingInfoEntry = ApplinkStatus & {
+  subscriberId: string;
+  subscriptionStatus?: string;
+  lastChargedDate?: string;
+  lastChargedAmount?: string;
+  numberType?: string;
+};
+export type ChargingInfoResponse = ApplinkStatus & { destinationResponses?: ChargingInfoEntry[] };
 
 // ---------- SMS ----------
 export type SmsSendRequest = {
@@ -80,18 +96,20 @@ export type SmsSendRequest = {
   deliveryStatusRequest: "1" | "0";
 };
 export type SmsSendResponse = ApplinkStatus & {
-  requestId: string;
-  destinationResponses: { address?: string; messageId: string; statusCode: string; statusDetail?: string }[];
+  requestId?: string;
+  destinationResponses?: { address?: string; messageId: string; statusCode: string; statusDetail?: string }[];
 };
 
 // ---------- USSD ----------
 export type UssdSendRequest = {
+  version: "1.0";
   sessionId: string;
   message: string;
   ussdOperation: "mt-cont" | "mt-fin";
   destinationAddress: string;
+  encoding?: "440";
 };
-export type UssdSendResponse = ApplinkStatus;
+export type UssdSendResponse = ApplinkStatus & { requestId?: string; timeStamp?: string };
 
 /** Path → [request, response]. Drives the types of applink(). */
 export type ApplinkCalls = {

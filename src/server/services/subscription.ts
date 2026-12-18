@@ -52,9 +52,12 @@ export async function startSubscription(
   return requestOtp(input.msisdn, "subscribe", { payload: { crops, upazila: input.upazila }, ip: opts.ip, scenario: opts.scenario });
 }
 
-/** OTP verified → REGISTERED mirror + farmer session (the number is proven). */
+/**
+ * OTP verified → farmer session (the number is proven) + mirror of Applink's subscription status.
+ * INITIAL (charging not done yet) is kept as PENDING_OTP; /subscription/notify moves it to REGISTERED.
+ */
 export async function verifySubscription(requestId: string, code: string, scenario: Scenario | null): Promise<Subscription> {
-  const { user, request } = await verifyOtp(requestId, code, "subscribe", scenario);
+  const { user, request, subscriptionStatus } = await verifyOtp(requestId, code, "subscribe", scenario);
   const payload = (request.payload ?? {}) as { crops?: CropId[]; upazila?: string };
   const crops = payload.crops ?? [];
   const upazila = payload.upazila ?? "";
@@ -62,11 +65,12 @@ export async function verifySubscription(requestId: string, code: string, scenar
   const subscriptions = await col("subscriptions");
   const now = new Date();
   const prev = await subscriptions.findOne({ _id: user.msisdn });
+  const status = prev?.status === "REGISTERED" ? "REGISTERED" : mirrorStatus(subscriptionStatus ?? "");
   const doc = await subscriptions.findOneAndUpdate(
     { _id: user.msisdn },
     {
       $set: {
-        status: "REGISTERED",
+        status,
         crops,
         upazila,
         source: "web",
@@ -79,8 +83,8 @@ export async function verifySubscription(requestId: string, code: string, scenar
     { upsert: true, returnDocument: "after" },
   );
   await createSession("farmer", user._id);
-  await welcomeOnce(user.msisdn);
-  log.info("subscription.registered", { msisdn: maskMsisdn(user.msisdn), source: "web" });
+  if (status === "REGISTERED") await welcomeOnce(user.msisdn);
+  log.info("subscription.verified", { msisdn: maskMsisdn(user.msisdn), source: "web", status, applinkStatus: subscriptionStatus });
   return toSubscription(doc!);
 }
 

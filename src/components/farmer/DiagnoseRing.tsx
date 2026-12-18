@@ -20,7 +20,7 @@ export function DiagnoseRing({ href = "/diagnose" }: { href?: string }) {
   };
 
   return (
-    <div className="relative mx-auto flex aspect-square w-full max-w-[19rem] items-center justify-center">
+    <div className="relative mx-auto flex aspect-square w-full max-w-[19rem] items-center lg:max-w-[23rem] justify-center">
       <svg viewBox="0 0 300 300" className="ring-in absolute inset-0 h-full w-full" aria-hidden="true">
         {/* slightly off-centre ellipses read as growth rings, not a target */}
         <ellipse cx="150" cy="151" rx="146" ry="143" fill="none" stroke="var(--color-leaf-100)" strokeWidth="1.5" />

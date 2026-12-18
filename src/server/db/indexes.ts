@@ -13,7 +13,13 @@ type IndexDef = { key: IndexSpecification; options: CreateIndexesOptions & { nam
 const DAY = 24 * 60 * 60;
 
 export const INDEXES: Partial<Record<CollectionName, IndexDef[]>> = {
-  users: [{ key: { msisdn: 1 }, options: { name: "msisdn_unique", unique: true } }],
+  users: [
+    { key: { msisdn: 1 }, options: { name: "msisdn_unique", unique: true } },
+    {
+      key: { "kyc.nidHash": 1 },
+      options: { name: "kyc_nidHash_unique", unique: true, partialFilterExpression: { "kyc.nidHash": { $type: "string" } } },
+    },
+  ],
   sessions: [{ key: { expiresAt: 1 }, options: { name: "expiresAt_ttl", expireAfterSeconds: 0 } }],
   otpRequests: [{ key: { expiresAt: 1 }, options: { name: "expiresAt_ttl", expireAfterSeconds: 0 } }],
   diagnoses: [
@@ -41,6 +47,8 @@ export const INDEXES: Partial<Record<CollectionName, IndexDef[]>> = {
     { key: { dealerId: 1, paidAt: -1 }, options: { name: "dealerId_paidAt" } },
   ],
   kbDiseases: [{ key: { crop: 1 }, options: { name: "crop" } }],
+  kbSources: [{ key: { createdAt: -1 }, options: { name: "createdAt" } }],
+  kbChunks: [{ key: { sourceId: 1, rev: 1, n: 1 }, options: { name: "sourceId_rev_n_unique", unique: true } }],
   reviews: [{ key: { status: 1, createdAt: -1 }, options: { name: "status_createdAt" } }],
   subscriptions: [
     { key: { status: 1 }, options: { name: "status" } },

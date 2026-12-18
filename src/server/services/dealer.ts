@@ -4,21 +4,21 @@ import { UPAZILAS } from "@/lib/data";
 import type { DealerSale } from "@/lib/dealer-data";
 import type { DealerSession } from "@/lib/session";
 import type { CropId } from "@/lib/types";
-import { createSession, destroySession, type DealerAuth } from "../auth/session";
+import { createSession, destroyAllSessions, destroySession, type DealerAuth } from "../auth/session";
 import { col, cols } from "../db/collections";
 import type { DealerDoc, PaymentDoc } from "../db/types";
-import { badRequest, forbidden } from "../http/errors";
+import { AppError, badRequest, forbidden } from "../http/errors";
 import { newDealerId, retryOnDuplicate } from "../lib/ids";
 import { log } from "../lib/log";
 import { maskMsisdn } from "../lib/msisdn";
-import type { Scenario } from "../lib/scenario";
+import { enforceRateLimit } from "../lib/ratelimit";
 import { DAY_MS, dhakaDayStart, dhakaMonth, dhakaMonthStart } from "../lib/time";
-import { requestOtp, verifyOtp } from "./identity";
+import { checkPin, hashPin, limitPinIp, parseNumberAndPin } from "./pin-auth";
 import { getSettings } from "./settings";
 
 /*
-  Dealers (BACKEND_PLAN.md §6, §8): OTP onboarding on the dealer Applink app, kk_d session
-  (30 d), attribution of diagnoses/payments, commission ledger, stats and sales.
+  Dealers (BACKEND_PLAN.md §6, §8): sign-up with number + 4-digit PIN, approval by an
+  admin before anything can be used, kk_d session (30 d), attribution of diagnoses/payments, commission ledger, stats and sales.
 */
 
 export const DEFAULT_COMMISSION_RATE = 0.3;
@@ -26,40 +26,49 @@ const UPAZILA_CODES = new Set(UPAZILAS.map((u) => u.code));
 
 export function toDealerSession(d: DealerDoc): DealerSession {
   // Full number only to the dealer themself (the profile page masks it).
-  return { shopName: d.shopName, upazila: d.upazila, msisdn: d.msisdn, dealerId: d._id };
+  return { shopName: d.shopName, upazila: d.upazila, msisdn: d.msisdn, dealerId: d._id, status: d.status === "pending" ? "pending" : "active" };
 }
 
 // ---------------------------------------------------------------- onboarding
 
-export async function startOnboarding(
-  input: { shopName: string; upazila: string; msisdn: string },
-  opts: { ip: string; scenario: Scenario | null },
-): Promise<{ requestId: string }> {
+export type DealerSignUp = { shopName: string; upazila: string; msisdn: string; pin: string };
+
+/** POST /api/dealer/onboard: creates the account as "pending" and signs in. An admin approves it at /admin/dealers. */
+export async function dealerSignUp(input: DealerSignUp, ip: string): Promise<DealerSession> {
+  const msisdn = parseNumberAndPin(input.msisdn, input.pin);
   const shopName = input.shopName.trim().replace(/\s+/g, " ");
   if (shopName.length < 2) throw badRequest("Shop name must be at least 2 characters");
   if (!UPAZILA_CODES.has(input.upazila)) throw badRequest("Unknown upazila");
-  return requestOtp(input.msisdn, "dealer", { payload: { shopName, upazila: input.upazila }, app: "dealer", ip: opts.ip, scenario: opts.scenario });
-}
+  await limitPinIp(ip);
+  await enforceRateLimit(`dealer:signup:ip:${ip}`, 10, 60 * 60);
 
-export async function verifyOnboarding(requestId: string, code: string, scenario: Scenario | null): Promise<DealerSession> {
-  const { request } = await verifyOtp(requestId, code, "dealer", scenario);
-  const { shopName, upazila } = (request.payload ?? {}) as { shopName: string; upazila: string };
+  const exists = () => new AppError("ACCOUNT_EXISTS", "This number already has a dealer account. Sign in.", 409);
   const dealers = await col("dealers");
+  const existing = await dealers.findOne({ msisdn });
+  if (existing?.status === "paused") throw paused();
+  if (existing?.pinHash) throw exists();
 
-  const existing = await dealers.findOne({ msisdn: request.msisdn });
+  const pinHash = await hashPin(input.pin);
   let dealer: DealerDoc;
   if (existing) {
-    if (existing.status === "paused") throw forbidden("Dealer account is paused. Call the helpline.");
-    dealer = (await dealers.findOneAndUpdate({ _id: existing._id }, { $set: { shopName, upazila } }, { returnDocument: "after" }))!;
+    // From the OTP era, no PIN yet. The number isn't proven now, so it needs approval again.
+    const claimed = await dealers.findOneAndUpdate(
+      { _id: existing._id, pinHash: { $exists: false } },
+      { $set: { shopName, upazila: input.upazila, pinHash, status: "pending" } },
+      { returnDocument: "after" },
+    );
+    if (!claimed) throw exists();
+    dealer = claimed;
   } else {
     try {
       ({ result: dealer } = await retryOnDuplicate(newDealerId, async (id) => {
         const doc: DealerDoc = {
           _id: id,
           shopName,
-          upazila,
-          msisdn: request.msisdn,
-          status: "active",
+          upazila: input.upazila,
+          msisdn,
+          pinHash,
+          status: "pending",
           commissionRate: DEFAULT_COMMISSION_RATE,
           fraudFlag: false,
           createdAt: new Date(),
@@ -68,17 +77,51 @@ export async function verifyOnboarding(requestId: string, code: string, scenario
         return doc;
       }, 20));
     } catch (err) {
-      // Same number onboarding twice at once: the unique msisdn index wins; use that dealer.
-      if ((err as { code?: unknown }).code !== 11000) throw err;
-      const again = await dealers.findOne({ msisdn: request.msisdn });
-      if (!again) throw err;
-      dealer = again;
+      // Same number signing up twice at once: the unique msisdn index keeps one.
+      if ((err as { code?: unknown }).code === 11000) throw exists();
+      throw err;
     }
   }
   await createSession("dealer", dealer._id);
-  log.info("dealer.onboarded", { dealerId: dealer._id, msisdn: maskMsisdn(dealer.msisdn), existing: !!existing });
+  log.info("dealer.signed_up", { dealerId: dealer._id, msisdn: maskMsisdn(msisdn) });
   return toDealerSession(dealer);
 }
+
+/** POST /api/dealer/signin { msisdn, pin }. Works while the account waits for approval. */
+export async function dealerSignIn(rawMsisdn: string, pin: string, ip: string): Promise<DealerSession> {
+  const msisdn = parseNumberAndPin(rawMsisdn, pin);
+  await limitPinIp(ip);
+  const dealer = await (await col("dealers")).findOne({ msisdn });
+  await checkPin("dealer.pin", msisdn, pin, dealer?.pinHash, "No dealer account for this number. Sign up.");
+  if (dealer!.status === "paused") throw paused();
+  await createSession("dealer", dealer!._id);
+  return toDealerSession(dealer!);
+}
+
+/** POST /api/dealer/pin-reset { msisdn, code, pin }: the code comes from an admin (admin-dealers.ts). Sets the PIN and signs in. */
+export async function dealerResetPin(rawMsisdn: string, code: string, pin: string, ip: string): Promise<DealerSession> {
+  const msisdn = parseNumberAndPin(rawMsisdn, pin);
+  await limitPinIp(ip);
+  const dealers = await col("dealers");
+  const found = await dealers.findOne({ msisdn });
+  const open = found?.pinReset && found.pinReset.expiresAt > new Date() ? found.pinReset : undefined;
+  // One answer for "no such dealer", "no reset" and "expired": it says nothing about the number.
+  await checkPin("dealer.reset", msisdn, code, open?.codeHash, "No open PIN reset for this number.");
+  if (found!.status === "paused") throw paused();
+  const dealer = await dealers.findOneAndUpdate(
+    { _id: found!._id, "pinReset.codeHash": open!.codeHash },
+    { $set: { pinHash: await hashPin(pin) }, $unset: { pinReset: "" } },
+    { returnDocument: "after" },
+  );
+  if (!dealer) throw new AppError("NO_ACCOUNT", "No open PIN reset for this number.", 404);
+  // Whoever knew the old PIN is out.
+  await destroyAllSessions("dealer", dealer._id);
+  await createSession("dealer", dealer._id);
+  log.info("dealer.pin_reset", { dealerId: dealer._id });
+  return toDealerSession(dealer);
+}
+
+const paused = () => forbidden("Dealer account is paused. Call the helpline.");
 
 export async function dealerLogout(): Promise<{ ok: true }> {
   await destroySession("dealer");

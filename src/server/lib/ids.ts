@@ -18,6 +18,8 @@ export const newReviewTicket = () => `RV-${digitsNz(4)}`; // RV-1234
 export const newDealerId = () => `DLR-${digitsNz(3)}`; // DLR-123
 export const newAlertId = () => `AL-${digitsNz(3)}`; // AL-123
 
+export const newKbSourceId = () => `ks-${hex(6)}`;
+export const newPackageId = () => `pk-${hex(4)}`;
 export const newUserId = () => `u-${hex(6)}`;
 export const newOtpRequestId = () => `o-${hex(8)}`;
 export const newImageId = () => `img-${hex(6)}`;

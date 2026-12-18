@@ -11,6 +11,7 @@ export const ROLES = {
   subscribers: ["admin"] as AdminRole[],
   alerts: ["admin", "agronomist"] as AdminRole[],
   kb: ["admin", "agronomist"] as AdminRole[],
+  packages: ["admin"] as AdminRole[],
   team: ["admin"] as AdminRole[],
   settings: ["admin"] as AdminRole[],
 };

@@ -8,7 +8,7 @@ import { LangToggle } from "@/components/farmer/Shell";
 import { Button } from "@/components/ui/Button";
 import { Notice } from "@/components/ui/Display";
 import { Field, OtpInput, TextInput } from "@/components/ui/Form";
-import { sleep } from "@/lib/api";
+import { adminLogin, adminLoginTotp, isApiError } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
 
@@ -16,30 +16,69 @@ import { useSession } from "@/lib/session";
 export default function AdminLoginPage() {
   const { t } = useT();
   const router = useRouter();
-  const { setAdmin } = useSession();
-  const [email, setEmail] = useState("fazle@kaththokra.app");
+  const { refreshAdmin } = useSession();
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [step, setStep] = useState<"password" | "totp">("password");
   const [totp, setTotp] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [challengeId, setChallengeId] = useState<string | null>(null);
+
+  const waitText = (e: unknown) => {
+    const secs = isApiError(e) && typeof e.data.retryAfter === "number" ? e.data.retryAfter : 0;
+    const mins = Math.max(1, Math.ceil(secs / 60));
+    return t(`অনেকবার ভুল হয়েছে। ${mins} মিনিট পরে আবার চেষ্টা করুন।`, `Too many tries. Try again in ${mins} min.`);
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     if (step === "password") {
-      if (!email.includes("@") || password.length < 4) return setError(t("ইমেইল ও পাসওয়ার্ড দিন।", "Enter your email and password."));
+      if (!email.includes("@") || !password) return setError(t("ইমেইল ও পাসওয়ার্ড দিন।", "Enter your email and password."));
       setBusy(true);
-      await sleep(600);
-      setBusy(false);
-      setStep("totp");
+      try {
+        const r = await adminLogin(email.trim(), password);
+        setChallengeId(r.challengeId);
+        setTotp("");
+        setStep("totp");
+      } catch (err) {
+        if (isApiError(err) && err.status === 401) setError(t("ইমেইল বা পাসওয়ার্ড ভুল।", "Wrong email or password."));
+        else if (isApiError(err) && err.code === "RATE_LIMITED") setError(waitText(err));
+        else setError(t("সাইন ইন করা যায়নি। আবার চেষ্টা করুন।", "Couldn't sign in. Please try again."));
+      } finally {
+        setBusy(false);
+      }
       return;
     }
-    if (totp.length !== 6) return;
+    if (totp.length !== 6 || !challengeId) return;
     setBusy(true);
-    await sleep(600);
+    try {
+      await adminLoginTotp(challengeId, totp);
+    } catch (err) {
+      setBusy(false);
+      setTotp("");
+      const c = isApiError(err) ? err.code : "";
+      const left = isApiError(err) && typeof err.data.attemptsLeft === "number" ? err.data.attemptsLeft : null;
+      if (c === "WRONG_CODE" && left !== null && left > 0) {
+        setError(t(`কোড মেলেনি। আর ${left} বার চেষ্টা করতে পারবেন।`, `Wrong code. ${left} ${left === 1 ? "try" : "tries"} left.`));
+      } else if (c === "WRONG_CODE" || c === "LOCKED" || c === "EXPIRED" || (isApiError(err) && err.status === 401)) {
+        // The sign-in challenge is used up: start again from the password.
+        setStep("password");
+        setChallengeId(null);
+        setPassword("");
+        setError(
+          c === "EXPIRED"
+            ? t("সময় শেষ। আবার পাসওয়ার্ড দিন।", "Sign-in expired. Enter your password again.")
+            : t("অনেকবার ভুল কোড। আবার পাসওয়ার্ড দিন।", "Too many wrong codes. Enter your password again."),
+        );
+      } else if (c === "RATE_LIMITED") setError(waitText(err));
+      else setError(t("সাইন ইন করা যায়নি। আবার চেষ্টা করুন।", "Couldn't sign in. Please try again."));
+      return;
+    }
+    // The server set the 12-hour admin cookie: load the admin session from it.
+    await refreshAdmin().catch(() => undefined);
     setBusy(false);
-    setAdmin({ email, name: "Fazle Rabbi", role: "admin" });
     router.replace("/admin");
   };
 
@@ -59,7 +98,7 @@ export default function AdminLoginPage() {
             <span className="font-display text-2xl">কাঠঠোকরা</span>
           </div>
           <p className="max-w-sm font-display text-[2.2rem] leading-tight">
-            {t("প্রতিটি প্রেসক্রিপশনের পেছনে একজন কৃষিবিদের অনুমোদন।", "An agronomist's approval behind every prescription.")}
+            {t("রোগ, পেমেন্ট আর জ্ঞানভান্ডার এক জায়গায়।", "Diagnoses, payments and the knowledge base in one place.")}
           </p>
         </div>
       </div>
@@ -78,7 +117,7 @@ export default function AdminLoginPage() {
               <Field label={t("ইমেইল", "Email")} htmlFor="email">
                 <TextInput id="email" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />
               </Field>
-              <Field label={t("পাসওয়ার্ড", "Password")} htmlFor="pw" hint={t("ডেমো: যেকোনো ৪+ অক্ষর", "Demo: any 4+ characters")}>
+              <Field label={t("পাসওয়ার্ড", "Password")} htmlFor="pw">
                 <TextInput id="pw" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
               </Field>
             </>

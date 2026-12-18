@@ -1,32 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { LoadFailed, Loading, useLoad } from "@/components/admin/Load";
 import { AdminHeader, Card, Table, Td, Th } from "@/components/admin/Shell";
-import { Button } from "@/components/ui/Button";
-import { Badge, Notice } from "@/components/ui/Display";
-import { sleep } from "@/lib/api";
-import { MODELS, PER_CLASS } from "@/lib/admin-data";
+import { Badge, EmptyState, KeyValue } from "@/components/ui/Display";
+import { getModelInfo } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { CONFIDENCE_GATE, disease } from "@/lib/data";
+import { disease } from "@/lib/data";
 import { useT } from "@/lib/i18n";
 
-/** Model registry: live vs shadow, field-test metrics, per-class precision/recall. */
+/** AI model: the Gemini model in use, its fallback, the prompt version and the last field evaluation. */
 export default function ModelPage() {
-  const { t, n, pct } = useT();
-  const [models, setModels] = useState(MODELS);
-  const [busy, setBusy] = useState(false);
-  const live = models.find((m) => m.status === "live")!;
-  const shadow = models.find((m) => m.status === "shadow");
-
-  const promote = async () => {
-    if (!shadow) return;
-    setBusy(true);
-    await sleep(900);
-    setBusy(false);
-    setModels((ms) =>
-      ms.map((m) => (m.version === shadow.version ? { ...m, status: "live" as const } : m.status === "live" ? { ...m, status: "retired" as const } : m)),
-    );
-  };
+  const { t, n, pct, date } = useT();
+  const res = useLoad(() => getModelInfo(), []);
+  const m = res.data;
+  const ev = m?.lastEval ?? null;
 
   const metric = (label: string, v: string, hint: string, good: boolean) => (
     <div className="rounded-2xl border border-line bg-paper px-4 py-3.5">
@@ -41,83 +28,84 @@ export default function ModelPage() {
       <AdminHeader
         title={t("এআই মডেল", "AI model")}
         description={t(
-          "EfficientNet-B0, ক্যালিব্রেটেড, প্রত্যাখ্যান শ্রেণিসহ। মেট্রিক আমাদের নিজেদের মাঠের ছবিতে, যা প্রশিক্ষণে ব্যবহার হয়নি।",
-          "EfficientNet-B0, calibrated, with a reject class. Metrics are on our own field photos, never used in training.",
+          "পাতার ছবি Google Gemini দেখে; আমাদের প্রম্পট ও নিশ্চয়তার সীমা ঠিক করে কোন ফল নিশ্চিত। মেট্রিক আমাদের নিজেদের মাঠের ছবিতে।",
+          "Leaf photos are read by Google Gemini; our prompt and the confidence gate decide which results are confident. Metrics are on our own field photos.",
         )}
+        actions={m ? <Badge tone={m.mode === "live" ? "leaf" : "sun"}>{m.mode === "live" ? t("লাইভ", "Live") : t("মক মোড", "Mock mode")}</Badge> : undefined}
       />
 
-      <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
-        {metric("Macro-F1", n(live.macroF1, { minimumFractionDigits: 2 }), t("লক্ষ্য ≥ ০.৮৫", "target ≥ 0.85"), live.macroF1 >= 0.85)}
-        {metric(t("ক্যালিব্রেশন ত্রুটি", "Calibration error"), n(live.ece, { minimumFractionDigits: 3 }), t("লক্ষ্য ≤ ০.০৫", "target ≤ 0.05"), live.ece <= 0.05)}
-        {metric(t("কভারেজ", "Coverage"), pct(live.coverage), t(`${pct(CONFIDENCE_GATE)} সীমার উপরে`, `above the ${pct(CONFIDENCE_GATE)} gate`), true)}
-        {metric(t("সীমায় নির্ভুলতা", "Accuracy at gate"), pct(live.accAtGate), t("নিশ্চিত ফলগুলোর মধ্যে", "among confident results"), true)}
-      </div>
-
-      {shadow ? (
-        <Notice tone="neutral" className="mb-6" title={t(`শ্যাডো মোডে: ${shadow.version}`, `In shadow mode: ${shadow.version}`)}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span>
-              {t(
-                `Macro-F1 ${n(shadow.macroF1)} বনাম ${n(live.macroF1)}। রিভিউ সারির ${n(shadow.trainedOn - live.trainedOn)}টি নতুন লেবেলে প্রশিক্ষিত।`,
-                `Macro-F1 ${shadow.macroF1} vs ${live.macroF1}. Trained on ${shadow.trainedOn - live.trainedOn} new labels from the review queue.`,
-              )}
-            </span>
-            <Button size="sm" variant="dark" loading={busy} onClick={promote}>
-              {t("লাইভ করুন", "Promote to live")}
-            </Button>
+      {res.error ? (
+        <LoadFailed error={res.error} onRetry={() => void res.reload()} />
+      ) : !m ? (
+        <Loading rows={3} />
+      ) : (
+        <>
+          <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
+            {ev ? (
+              <>
+                {metric(t("নির্ভুলতা", "Accuracy"), pct(ev.accuracy, 1), t(`${n(ev.n)}টি ছবিতে`, `on ${ev.n} photos`), ev.accuracy >= 0.85)}
+                {metric(t("কভারেজ", "Coverage"), ev.coverage !== undefined ? pct(ev.coverage) : "—", t(`${pct(ev.gate ?? m.gate)} সীমার উপরে`, `above the ${pct(ev.gate ?? m.gate)} gate`), true)}
+                {metric(t("সীমায় নির্ভুলতা", "Accuracy at gate"), ev.accAtGate !== undefined ? pct(ev.accAtGate) : "—", t("নিশ্চিত ফলগুলোর মধ্যে", "among confident results"), (ev.accAtGate ?? 1) >= 0.9)}
+                {metric(t("আবার তুলতে বলা", "Asked to retake"), ev.retake !== undefined ? pct(ev.retake) : "—", t("ঝাপসা বা পাতা নয়", "blurry or not a leaf"), true)}
+              </>
+            ) : null}
           </div>
-        </Notice>
-      ) : null}
 
-      <div className="grid gap-6 xl:grid-cols-2">
-        <Card title={t("সংস্করণ", "Versions")}>
-          <Table className="mt-2">
-            <thead>
-              <tr>
-                <Th>{t("সংস্করণ", "Version")}</Th>
-                <Th>{t("অবস্থা", "Status")}</Th>
-                <Th className="text-right">F1</Th>
-                <Th className="text-right">ECE</Th>
-                <Th className="text-right">{t("ছবি", "Images")}</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {models.map((m) => (
-                <tr key={m.version}>
-                  <Td className="font-mono text-xs">{m.version}</Td>
-                  <Td>
-                    <Badge tone={m.status === "live" ? "leaf" : m.status === "shadow" ? "sun" : "neutral"}>{m.status}</Badge>
-                  </Td>
-                  <Td className="text-right tabular-nums">{m.macroF1.toFixed(2)}</Td>
-                  <Td className="text-right tabular-nums">{m.ece.toFixed(3)}</Td>
-                  <Td className="text-right tabular-nums">{n(m.trainedOn)}</Td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
-        </Card>
+          <div className="grid gap-6 xl:grid-cols-2">
+            <Card title={t("চলতি কনফিগারেশন", "Current setup")}>
+              <div className="px-5 pb-4 pt-1">
+                <KeyValue
+                  rows={[
+                    { k: t("লাইভ মডেল", "Live model"), v: <span className="font-mono text-xs">{m.live || "—"}</span> },
+                    { k: t("বিকল্প মডেল", "Fallback model"), v: <span className="font-mono text-xs">{m.fallback ?? "—"}</span> },
+                    { k: t("প্রম্পট সংস্করণ", "Prompt version"), v: <span className="font-mono text-xs">v{m.promptVersion}</span> },
+                    { k: t("নিশ্চয়তার সীমা", "Confidence gate"), v: pct(m.gate) },
+                    {
+                      k: t("শেষ মূল্যায়ন", "Last evaluation"),
+                      v: ev ? `${date(ev.at, true)} · ${ev.model}, prompt ${ev.promptVersion}` : t("এখনো হয়নি", "None yet"),
+                    },
+                  ]}
+                />
+                <p className="mt-3 text-xs text-ink-3">
+                  {t(
+                    "মডেল বদলাতে সার্ভারের GEMINI_MODEL / GEMINI_FALLBACK_MODEL বদলান; মূল্যায়ন চালাতে scripts/eval-gemini.ts।",
+                    "To change models, set GEMINI_MODEL / GEMINI_FALLBACK_MODEL on the server; run scripts/eval-gemini.ts to evaluate.",
+                  )}
+                </p>
+              </div>
+            </Card>
 
-        <Card title={t("শ্রেণি অনুযায়ী", "Per class")}>
-          <Table className="mt-2">
-            <thead>
-              <tr>
-                <Th>{t("শ্রেণি", "Class")}</Th>
-                <Th className="text-right">{t("প্রিসিশন", "Precision")}</Th>
-                <Th className="text-right">{t("রিকল", "Recall")}</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {PER_CLASS.map((c) => (
-                <tr key={c.code}>
-                  <Td>{t(disease(c.code)?.name ?? { bn: c.code, en: c.code })}</Td>
-                  <Td className={cn("text-right tabular-nums", c.p < 0.8 && "text-sun")}>{c.p.toFixed(2)}</Td>
-                  <Td className={cn("text-right tabular-nums", c.r < 0.8 && "text-sun")}>{c.r.toFixed(2)}</Td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
-        </Card>
-      </div>
+            <Card title={t("শ্রেণি অনুযায়ী", "Per class")}>
+              {ev && ev.perClass.length ? (
+                <Table className="mt-2">
+                  <thead>
+                    <tr>
+                      <Th>{t("শ্রেণি", "Class")}</Th>
+                      <Th className="text-right">{t("ছবি", "Images")}</Th>
+                      <Th className="text-right">{t("প্রিসিশন", "Precision")}</Th>
+                      <Th className="text-right">{t("রিকল", "Recall")}</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ev.perClass.map((c) => (
+                      <tr key={c.code}>
+                        <Td>{t(disease(c.code)?.name ?? { bn: c.code, en: c.code })}</Td>
+                        <Td className="text-right tabular-nums">{n(c.n)}</Td>
+                        <Td className={cn("text-right tabular-nums", c.precision < 0.8 && "text-sun")}>{c.precision.toFixed(2)}</Td>
+                        <Td className={cn("text-right tabular-nums", c.recall < 0.8 && "text-sun")}>{c.recall.toFixed(2)}</Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </Table>
+              ) : (
+                <div className="px-5 pb-5">
+                  <EmptyState icon="cpu" title={t("এখনো কোনো মূল্যায়ন নেই", "No evaluation yet")} body={t("scripts/eval-gemini.ts চালালে এখানে দেখাবে।", "Run scripts/eval-gemini.ts to see results here.")} />
+                </div>
+              )}
+            </Card>
+          </div>
+        </>
+      )}
     </div>
   );
 }

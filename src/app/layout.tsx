@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Noto_Sans_Bengali, Tiro_Bangla } from "next/font/google";
 import type { ReactNode } from "react";
+import { ConfigProvider } from "@/lib/config";
 import { LangProvider } from "@/lib/i18n";
 import { SessionProvider } from "@/lib/session";
 import { ServiceWorker } from "@/components/ServiceWorker";
@@ -39,7 +40,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="bn" className={`${noto.variable} ${tiro.variable}`}>
       <body>
         <LangProvider>
-          <SessionProvider>{children}</SessionProvider>
+          <ConfigProvider>
+            <SessionProvider>{children}</SessionProvider>
+          </ConfigProvider>
         </LangProvider>
         <ServiceWorker />
       </body>

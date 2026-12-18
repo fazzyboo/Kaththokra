@@ -3,7 +3,7 @@
   "short_name": "কাঠঠোকরা",
   "description": "পাতার ছবি তুলে ধান, আলু ও টমেটোর রোগ জানুন।",
   "lang": "bn",
-  "start_url": "/",
+  "start_url": "/home",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",

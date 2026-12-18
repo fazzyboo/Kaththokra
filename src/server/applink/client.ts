@@ -143,6 +143,9 @@ export async function applink<P extends ApplinkPath>(
         });
       } else if (err.isTransport) {
         log.warn("applink.transport_error", { path, errorCode: err.code, detail: err.detail });
+      } else {
+        // statusDetail is Applink's own text (no numbers or credentials): needed to read unknown codes.
+        log.warn("applink.error", { path, errorCode: err.code, detail: err.detail });
       }
     } else {
       statusCode = "INTERNAL";

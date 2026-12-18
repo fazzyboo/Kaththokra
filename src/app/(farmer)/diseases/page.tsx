@@ -13,13 +13,13 @@ export default function DiseasesPage() {
   return (
     <div>
       <PageHeader
-        back="/"
+        back="/home"
         title={t("রোগ পরিচিতি", "Disease guide")}
         subtitle={t("কাঠঠোকরা যে রোগগুলো চেনে, তাদের লক্ষণ।", "The diseases Kaththokra recognises, and their signs.")}
       />
-      <div className="space-y-7">
+      <div className="space-y-7 lg:grid lg:grid-cols-2 lg:items-start lg:gap-6 lg:space-y-0 xl:grid-cols-3">
         {CROPS.map((c) => (
-          <section key={c.id}>
+          <section key={c.id} id={c.id} className="scroll-mt-20">
             <h2 className="mb-3 flex items-center gap-2 text-lg font-semibold">
               <CropGlyph crop={c.id} size={26} />
               {t(c.name)}

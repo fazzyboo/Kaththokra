@@ -1,11 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { AdminHeader, Card, Table, Td, Th, downloadCsv, statusTone } from "@/components/admin/Shell";
+import { LoadFailed, Loading, useErrorText, useLoad } from "@/components/admin/Load";
+import { AdminHeader, Card, Table, Td, Th, statusTone } from "@/components/admin/Shell";
 import { Button } from "@/components/ui/Button";
-import { Badge, Notice } from "@/components/ui/Display";
-import { DEALERS } from "@/lib/admin-data";
-import type { DealerRow } from "@/lib/admin-data";
+import { Badge, EmptyState, Notice } from "@/components/ui/Display";
+import type { DealerPinReset, DealerRow } from "@/lib/admin-types";
+import { DEALERS_CSV_URL, getAdminDealers, resetDealerPin, setDealerStatus } from "@/lib/api";
 import { upazila } from "@/lib/data";
 import { useT } from "@/lib/i18n";
 
@@ -13,11 +14,44 @@ const FRAUD_LIMIT = 0.3; // > 30% of charges to the same 5 numbers (SRS DLR-5)
 
 export default function AdminDealersPage() {
   const { t, n, tk, pct } = useT();
-  const [rows, setRows] = useState<DealerRow[]>(DEALERS);
-  const flagged = rows.filter((r) => r.topFiveShare > FRAUD_LIMIT);
+  const errText = useErrorText();
+  const res = useLoad(() => getAdminDealers(), []);
+  const rows: DealerRow[] = res.data ?? [];
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [approved, setApproved] = useState<{ shop: string; smsSent: boolean } | null>(null);
+  const [reset, setReset] = useState<(DealerPinReset & { shop: string }) | null>(null);
+  const flagged = rows.filter((r) => r.status === "flagged" || r.topFiveShare > FRAUD_LIMIT);
+  const pending = rows.filter((r) => r.status === "pending");
   const total = rows.reduce((a, r) => a + r.monthCommission, 0);
 
-  const setStatus = (id: string, status: DealerRow["status"]) => setRows((rs) => rs.map((r) => (r.id === id ? { ...r, status } : r)));
+  const setStatus = async (id: string, status: DealerRow["status"]) => {
+    setBusy(id);
+    setError(null);
+    setApproved(null);
+    try {
+      const r = await setDealerStatus(id, status);
+      if (r.smsSent !== undefined) setApproved({ shop: rows.find((x) => x.id === id)?.shop ?? id, smsSent: r.smsSent });
+      res.setData((rs) => rs?.map((x) => (x.id === r.id ? { ...x, status: r.status } : x)));
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const startReset = async (r: DealerRow) => {
+    setBusy(r.id);
+    setError(null);
+    setReset(null);
+    try {
+      setReset({ ...(await resetDealerPin(r.id)), shop: r.shop });
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   return (
     <div>
@@ -25,17 +59,7 @@ export default function AdminDealersPage() {
         title={t("ডিলার", "Dealers")}
         description={t("কমিশন = আমাদের আয়ের ৩০%, প্রতি মাসে Applink-এর বাইরে পরিশোধ।", "Commission = 30% of our share, paid monthly outside Applink.")}
         actions={
-          <Button
-            size="sm"
-            variant="secondary"
-            icon="download"
-            onClick={() =>
-              downloadCsv("kaththokra-dealer-commissions.csv", [
-                ["dealerId", "shop", "upazila", "monthSales", "monthCommission", "topFiveShare", "status"],
-                ...rows.map((r) => [r.id, r.shop, r.upazila, r.monthSales, r.monthCommission.toFixed(2), r.topFiveShare, r.status]),
-              ])
-            }
-          >
+          <Button size="sm" variant="secondary" icon="download" onClick={() => window.location.assign(DEALERS_CSV_URL)}>
             {t("কমিশন CSV", "Commission CSV")}
           </Button>
         }
@@ -55,6 +79,36 @@ export default function AdminDealersPage() {
         ))}
       </div>
 
+      {error ? (
+        <Notice tone="alarm" className="mb-5">
+          {error}
+        </Notice>
+      ) : null}
+      {approved ? (
+        <Notice tone={approved.smsSent ? "leaf" : "sun"} className="mb-5" title={t(`${approved.shop} অনুমোদিত`, `${approved.shop} approved`)}>
+          {approved.smsSent
+            ? t("ডিলারকে SMS পাঠানো হয়েছে।", "The dealer was told by SMS.")
+            : t("SMS পাঠানো যায়নি। আবার চেষ্টা করা হবে; চাইলে ডিলারকে কল করে জানান।", "The SMS could not be sent. It will be tried again; you can also call the dealer.")}
+        </Notice>
+      ) : null}
+      {reset ? (
+        <Notice tone={reset.smsSent ? "leaf" : "sun"} className="mb-5" title={t(`${reset.shop}: পিন বদলানোর কোড ${reset.code}`, `${reset.shop}: PIN reset code ${reset.code}`)}>
+          <p>
+            {reset.smsSent
+              ? t(`কোডটি ${reset.msisdn} নম্বরে SMS করা হয়েছে।`, `The code was sent by SMS to ${reset.msisdn}.`)
+              : t(`SMS পাঠানো যায়নি। ${reset.msisdn} নম্বরে কল করে কোডটি দিন।`, `The SMS could not be sent. Call ${reset.msisdn} and read out the code.`)}{" "}
+            {t("২৪ ঘণ্টা চলবে। অন্য কোনো নম্বর থেকে কেউ চাইলে কোডটি দেবেন না।", "Valid for 24 hours. Never give the code to someone who asks from another number.")}
+          </p>
+          <Button size="sm" variant="secondary" className="mt-3" onClick={() => setReset(null)}>
+            {t("বন্ধ করুন", "Close")}
+          </Button>
+        </Notice>
+      ) : null}
+      {pending.length ? (
+        <Notice tone="sun" className="mb-5" title={t(`${n(pending.length)}টি দোকান অনুমোদনের অপেক্ষায়`, `${pending.length} waiting for approval`)}>
+          {t("নম্বরটি যাচাই করা নয়। অনুমোদনের আগে কল করে দোকান নিশ্চিত করুন।", "The number is not verified. Call the shop to confirm before you approve.")}
+        </Notice>
+      ) : null}
       {flagged.length ? (
         <Notice tone="alarm" className="mb-5" title={t("প্রতারণার সম্ভাবনা", "Possible fraud")}>
           {t(
@@ -64,6 +118,13 @@ export default function AdminDealersPage() {
         </Notice>
       ) : null}
 
+      {res.error ? (
+        <LoadFailed error={res.error} onRetry={() => void res.reload()} />
+      ) : res.loading ? (
+        <Loading rows={4} />
+      ) : rows.length === 0 ? (
+        <EmptyState icon="store" title={t("এখনো কোনো ডিলার নেই", "No dealers yet")} />
+      ) : (
       <Card>
         <Table>
           <thead>
@@ -93,15 +154,32 @@ export default function AdminDealersPage() {
                 <Td className="text-right tabular-nums">{tk(r.monthCommission, 2)}</Td>
                 <Td className={r.topFiveShare > FRAUD_LIMIT ? "text-right font-semibold text-alarm tabular-nums" : "text-right tabular-nums text-ink-2"}>{pct(r.topFiveShare)}</Td>
                 <Td>
-                  <Badge tone={statusTone(r.status)}>{r.status}</Badge>
+                  <Badge tone={r.status === "pending" ? "sun" : statusTone(r.status)}>{r.status}</Badge>
                 </Td>
                 <Td className="text-right">
-                  {r.status === "active" ? (
-                    <Button size="sm" variant="ghost" onClick={() => setStatus(r.id, "paused")}>
-                      {t("স্থগিত", "Pause")}
-                    </Button>
+                  {r.status === "pending" ? (
+                    <span className="inline-flex gap-1.5">
+                      <Button size="sm" loading={busy === r.id} onClick={() => setStatus(r.id, "active")}>
+                        {t("অনুমোদন", "Approve")}
+                      </Button>
+                      <Button size="sm" variant="ghost" disabled={busy === r.id} onClick={() => setStatus(r.id, "paused")}>
+                        {t("বাতিল", "Reject")}
+                      </Button>
+                      <Button size="sm" variant="ghost" disabled={busy === r.id} onClick={() => startReset(r)}>
+                        {t("পিন রিসেট", "Reset PIN")}
+                      </Button>
+                    </span>
+                  ) : r.status !== "paused" ? (
+                    <span className="inline-flex gap-1.5">
+                      <Button size="sm" variant="ghost" disabled={busy === r.id} onClick={() => startReset(r)}>
+                        {t("পিন রিসেট", "Reset PIN")}
+                      </Button>
+                      <Button size="sm" variant="ghost" loading={busy === r.id} onClick={() => setStatus(r.id, "paused")}>
+                        {t("স্থগিত", "Pause")}
+                      </Button>
+                    </span>
                   ) : (
-                    <Button size="sm" variant="ghost" onClick={() => setStatus(r.id, "active")}>
+                    <Button size="sm" variant="ghost" loading={busy === r.id} onClick={() => setStatus(r.id, "active")}>
                       {t("চালু", "Activate")}
                     </Button>
                   )}
@@ -111,6 +189,7 @@ export default function AdminDealersPage() {
           </tbody>
         </Table>
       </Card>
+      )}
     </div>
   );
 }

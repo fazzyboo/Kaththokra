@@ -1,18 +1,22 @@
 "use client";
 
 import Link from "next/link";
+import { LoadFailed, Loading, useLoad } from "@/components/admin/Load";
 import { AdminHeader, Card, Table, Td, Th, statusTone } from "@/components/admin/Shell";
 import { CropGlyph } from "@/components/CropGlyph";
 import { Badge } from "@/components/ui/Display";
 import { Icon } from "@/components/ui/Icon";
-import { KB_LABEL, KB_STATUS_ORDER } from "@/lib/admin-data";
+import { KB_LABEL, KB_STATUS_ORDER } from "@/lib/admin-types";
+import { getKbList } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { CROPS, DISEASES } from "@/lib/data";
+import { CROPS } from "@/lib/data";
 import { useT } from "@/lib/i18n";
 
 /** Knowledge base: draft → review → approved → published (SRS ADM-3, BR R-7). */
 export default function KbListPage() {
   const { t, n } = useT();
+  const res = useLoad(() => getKbList(), []);
+  const DISEASES = res.data ?? [];
   const counts = KB_STATUS_ORDER.slice(0, 4).map((s) => ({ s, c: DISEASES.filter((d) => d.kbStatus === s).length }));
 
   return (
@@ -20,8 +24,8 @@ export default function KbListPage() {
       <AdminHeader
         title={t("জ্ঞানভান্ডার", "Knowledge base")}
         description={t(
-          "কৃষিবিদ অনুমোদন না করলে কোনো মাত্রা প্রকাশ হয় না। প্রতিটি প্রেসক্রিপশন তার সংস্করণ ধরে রাখে।",
-          "No dose is published until an agronomist approves it. Every prescription pins its KB version.",
+          "শুরুর চিকিৎসাগুলো ডেমো তথ্য, কোনো কৃষিবিদ অনুমোদন করেননি। নতুন সংস্করণ প্রকাশের আগে কৃষিবিদের অনুমোদন লাগে।",
+          "The starting treatments are demo data that no agronomist has approved. A new version needs an agronomist's approval before it is published.",
         )}
       />
 
@@ -37,7 +41,10 @@ export default function KbListPage() {
         ))}
       </ol>
 
-      {CROPS.map((c) => (
+      {res.error ? <LoadFailed error={res.error} onRetry={() => void res.reload()} /> : null}
+      {res.loading ? <Loading rows={4} /> : null}
+
+      {res.data && CROPS.map((c) => (
         <Card key={c.id} className="mb-5">
           <div className="flex items-center gap-2 px-5 pt-4">
             <CropGlyph crop={c.id} size={24} />
@@ -65,11 +72,16 @@ export default function KbListPage() {
                   </Td>
                   <Td className="font-mono text-xs text-ink-2">{d.code}</Td>
                   <Td className="text-ink-2">{d.healthy ? "—" : t(d.activeIngredient)}</Td>
-                  <Td className="tabular-nums">v{d.kbVersion}</Td>
+                  <Td className="tabular-nums">
+                    v{d.kbVersion}
+                    {d.hasDraft && d.kbVersion !== d.publishedVersion ? (
+                      <span className="block text-xs text-ink-3">{t(`প্রকাশিত v${d.publishedVersion}`, `live v${d.publishedVersion}`)}</span>
+                    ) : null}
+                  </Td>
                   <Td>
                     <Badge tone={statusTone(d.kbStatus)}>{t(KB_LABEL[d.kbStatus])}</Badge>
                   </Td>
-                  <Td className="text-ink-2">{d.approvedBy ?? "—"}</Td>
+                  <Td className="text-ink-2">{d.approvedBy ?? <Badge tone="sun">{t("ডেমো তথ্য", "Demo data")}</Badge>}</Td>
                   <Td className="text-right">
                     <Link href={`/admin/kb/${d.code}`} className="text-sm text-leaf-700">
                       {t("খুলুন", "Open")}

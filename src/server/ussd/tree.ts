@@ -1,4 +1,5 @@
 import "server-only";
+import { APPLINK_OTP_LENGTH } from "@/lib/otp";
 
 /*
   USSD menu tree and screen texts. Copied from src/app/(farmer)/ussd/page.tsx (the spec);
@@ -87,7 +88,7 @@ export function screenText(n: UssdNode, prices: Prices = DEFAULT_PRICES): string
     case "RESULT":
       return `Shombhabbo: ${n.name}\nPrescription SMS Tk${prices.priceRx}\n1 Haan 2 Agronomist call\n0 Pichhe`;
     case "OTP_WAIT":
-      return `${n.note ? `${n.note}\n` : ""}SMS e asha 6 ongker code din:`;
+      return `${n.note ? `${n.note}\n` : ""}SMS e asha ${APPLINK_OTP_LENGTH} ongker code din:`;
     case "ALERT_CROP":
       return `Alert (Tk${prices.priceSubMonthly}/mash)\n1 Dhan 2 Alu 3 Tomato\n0 Pichhe`;
     case "ALERT_UPZ":

@@ -110,6 +110,7 @@ export function OtpInput({
   invalid,
   autoFocus,
   label,
+  secret,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -118,6 +119,8 @@ export function OtpInput({
   invalid?: boolean;
   autoFocus?: boolean;
   label: string;
+  /** PIN entry: digits shown as dots, no one-time-code autofill. */
+  secret?: boolean;
 }) {
   const refs = useRef<(HTMLInputElement | null)[]>([]);
   const chars = value.split("");
@@ -152,7 +155,8 @@ export function OtpInput({
             refs.current[i] = el;
           }}
           inputMode="numeric"
-          autoComplete={i === 0 ? "one-time-code" : "off"}
+          type={secret ? "password" : "text"}
+          autoComplete={secret ? "off" : i === 0 ? "one-time-code" : "off"}
           aria-label={`${label} ${i + 1}`}
           maxLength={1}
           disabled={disabled}

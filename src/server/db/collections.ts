@@ -13,8 +13,11 @@ import type {
   DiagnosisDoc,
   EvalRunDoc,
   ImageDoc,
+  KbChunkDoc,
   KbDiseaseDoc,
+  KbSourceDoc,
   OtpRequestDoc,
+  PackageDoc,
   PaymentDoc,
   PrescriptionDoc,
   RateLimitDoc,
@@ -38,6 +41,9 @@ export type CollectionMap = {
   payments: PaymentDoc;
   prescriptions: PrescriptionDoc;
   kbDiseases: KbDiseaseDoc;
+  kbSources: KbSourceDoc;
+  kbChunks: KbChunkDoc;
+  packages: PackageDoc;
   reviews: ReviewDoc;
   subscriptions: SubscriptionDoc;
   alerts: AlertDoc;
@@ -68,6 +74,9 @@ const NAMES: CollectionName[] = [
   "payments",
   "prescriptions",
   "kbDiseases",
+  "kbSources",
+  "kbChunks",
+  "packages",
   "reviews",
   "subscriptions",
   "alerts",

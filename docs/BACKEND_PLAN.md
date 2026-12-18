@@ -93,8 +93,8 @@ src/
 │  ├─ subscribe/verify/route.ts               POST
 │  ├─ unsubscribe/route.ts                    POST
 │  ├─ ussd/simulate/route.ts                  POST (simulator page → real state machine, mock Applink)
-│  ├─ dealer/onboard/route.ts                 POST (→ OTP)
-│  ├─ dealer/onboard/verify/route.ts          POST
+│  ├─ dealer/onboard/route.ts                 POST
+│  ├─ dealer/signin/route.ts          POST
 │  ├─ dealer/me/route.ts                      GET
 │  ├─ dealer/logout/route.ts                  POST
 │  ├─ dealer/stats/route.ts                   GET
@@ -220,9 +220,10 @@ All responses are JSON. Errors: `{ "error": { "code": "E1308" | "WRONG_CODE" | "
 | Endpoint | Request → Response | Used by |
 |---|---|---|
 | `GET /api/config` | → `{ priceRx, priceSubMonthly, confidenceGate, ussdCode, helpline }` | new `useConfig()` hook, replaces constants |
-| `POST /api/auth/otp/request` | `{ msisdn }` → `{ requestId }` (Applink referenceNo stays on the server) | `NumberVerify` |
-| `POST /api/auth/otp/verify` | `{ requestId, code }` → `{ msisdnMasked }` + sets `kk_f` (90 d) / 400 `WRONG_CODE` | `NumberVerify` |
-| `GET /api/me` / `POST /api/auth/logout` | → `{ msisdnMasked, msisdnLast4 }` or 401 | `SessionProvider`, Settings, Prescriptions |
+| `POST /api/auth/otp/request` | `{ msisdn }` → `{ requestId }` (Applink referenceNo stays on the server) | `AuthFlow` |
+| `POST /api/auth/otp/verify` | `{ requestId, code }` → `{ msisdnMasked, isNewUser, profileComplete }` + sets `kk_f` (90 d) / 400 `WRONG_CODE` | `AuthFlow` |
+| `GET /api/me` / `POST /api/auth/logout` | → `{ msisdnMasked, msisdnLast4, msisdnLocal, fullName, email, profileComplete }` or 401 | `SessionProvider`, Settings, Prescriptions |
+| `PATCH /api/me` | `{ fullName, email? }` (name 2–60 letters/spaces/dots/hyphens; email optional, `""` clears) → same shape as GET. Farmer session, 10/hour per session | `AuthFlow` (About you), Settings |
 | `POST /api/diagnose` | multipart → `Diagnosis` | `DiagnoseFlow` |
 | `GET /api/diagnose/[id]` | → `Diagnosis & { prescriptionRef?, reviewTicket? }` | `DiagnosisResult`, `ClarifyFlow`, `PaymentFlow` |
 | `POST /api/diagnose/[id]/answer` | `{ answers: Record<questionId, optionIndex> }` → `Diagnosis` | `ClarifyFlow` |
@@ -243,7 +244,7 @@ All responses are JSON. Errors: `{ "error": { "code": "E1308" | "WRONG_CODE" | "
 
 | Endpoint | Used by |
 |---|---|
-| `POST /api/dealer/onboard` `{ shopName, upazila, msisdn }` → `{ requestId }`; `POST /api/dealer/onboard/verify` `{ requestId, code }` → `DealerSession` | `/dealer/onboard` |
+| `POST /api/dealer/onboard` `{ shopName, upazila, msisdn, pin }`; `POST /api/dealer/signin` `{ msisdn, pin }` → `DealerSession` (`status: "pending"` until approved) | `/dealer/onboard` |
 | `GET /api/dealer/me`, `POST /api/dealer/logout` | `DealerShell`, `/dealer/profile` |
 | `GET /api/dealer/stats` → `{ todayCommission, todaySales, monthCommission, monthSales, monthDiagnoses, lastPayout, daily[14] }` | `/dealer`, `/dealer/sales` |
 | `GET /api/dealer/sales?filter=` → `DealerSale[]` | `/dealer`, `/dealer/sales` |
@@ -261,6 +262,8 @@ All responses are JSON. Errors: `{ "error": { "code": "E1308" | "WRONG_CODE" | "
 | `GET /api/admin/alerts`, `POST /api/admin/alerts`, `POST /api/admin/alerts/[id]/approve`, `DELETE /api/admin/alerts/[id]` | admin, agronomist | `/admin/alerts` |
 | `GET /api/admin/heatmap?crop=` | all | `/admin/heatmap` |
 | `GET /api/admin/kb`, `GET/PUT /api/admin/kb/[code]`, `POST /api/admin/kb/[code]/transition` `{ to }` | admin, agronomist | KB pages |
+| `GET/POST /api/admin/kb/sources` (multipart `title`, `crop`, `file` or `text`), `GET/PATCH/DELETE /api/admin/kb/sources/[id]`, `POST /api/admin/kb/sources/[id]/reprocess`, `GET /api/admin/kb/sources/[id]/file` | admin, agronomist | `/admin/kb/sources` |
+| `GET/POST /api/admin/packages`, `PUT/DELETE /api/admin/packages/[id]` (public list: `GET /api/packages`) | admin | `/admin/packages` |
 | `GET /api/admin/model` (Gemini model, prompt version, latest `evalRuns`) | all | `/admin/model` |
 | `GET /api/admin/dealers`, `POST /api/admin/dealers/[id]/status`, `GET /api/admin/dealers.csv` | admin, dealer_manager | `/admin/dealers` |
 | `GET /api/admin/subscribers`, `POST /api/admin/subscribers/reconcile` | admin | `/admin/subscribers` |
@@ -330,7 +333,7 @@ Implementation notes (B7):
 
 Implementation notes (B8):
 - `dealers.status` uses the admin `DealerRow` values `active | paused | flagged` (was `active|suspended|pending`). **Paused → 403** on `/api/dealer/*` (except logout), and also on diagnose / answer / review / pay when the request carries a paused dealer's `kk_d` (`dealerActor()`). Flagged dealers keep working; admins review them.
-- Onboarding: OTP via the dealer Applink app (`otpRequests.app = "dealer"`). Verifying an existing number updates its shop name/upazila and keeps its DLR id. A paused number can't re-onboard. New dealers: `DLR-xxx`, `commissionRate 0.3`, `kk_d` 30 days. `/api/dealer/me` returns the full number to the dealer themself (the profile page masks it).
+- Onboarding: number + 4-digit PIN, no OTP. A new dealer is `pending`: signed in, but `requireDealer()` answers 403 `DEALER_PENDING` and diagnoses or payments are not attributed, until an admin sets `active` at `/admin/dealers`. The number is not proven, so the admin calls it first. A paused number can't sign in. New dealers: `DLR-xxx`, `commissionRate 0.3`, `kk_d` 30 days. `/api/dealer/me` returns the full number to the dealer themself (the profile page masks it).
 - Attribution: diagnose → `dealerId` + `channel: "dealer"` (rate limit 30/min per dealer). Pay → dealer attribution, the dealer Applink app and `channel: "dealer"` **only when the diagnosis is that dealer's own**. A dealer's diagnosis can be paid only with that dealer's cookie or by its farmer owner (else 404). Answer/review: the owner farmer or the owner dealer.
 - Commission: inserted in the settle transaction (unique `paymentId`). `amount = payment.amount × settings.revenueShare × dealer.commissionRate`, rounded to 0.01, using the amount actually charged. `month` is Dhaka time. `prescription.dealerShop` comes from the dealer doc at settle time.
 - Stats: Dhaka-time day/month boundaries. `todayCommission/monthCommission` come from the ledger, sales counts from prescriptions, `monthDiagnoses` from diagnoses. `lastPayout` is `null` until a ledger row has `paidOut: true` (`paidOutAt` added for B9 payouts). `daily` = 14 values, oldest first.
@@ -366,7 +369,7 @@ Implementation notes (B1):
 | Who | How they sign in | Cookie | Lifetime |
 |---|---|---|---|
 | Farmer | Applink OTP once (`/otp/request` → `/otp/verify`) | `kk_f` | 90 days |
-| Dealer | Applink OTP on the dealer app at onboarding | `kk_d` | 30 days |
+| Dealer | Number + 4-digit PIN, admin approval before use | `kk_d` | 30 days |
 | Admin/agronomist/analyst/dealer_manager | email + bcrypt password + TOTP (otplib), accounts made with `scripts/create-admin.ts` | `kk_a` | 12 hours |
 
 Cookies are httpOnly, Secure, SameSite=Lax, holding a random token. Mongo stores its SHA-256 in `sessions`. Mutating routes check `Origin` matches `NEXT_PUBLIC_APP_URL`.

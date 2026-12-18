@@ -34,6 +34,9 @@ Admin sign-in accepts any password of 4+ characters and any 6-digit TOTP. OTP co
 | `/diagnose/[id]` | Result: confident / uncertain / retake / healthy, confidence vs 75% gate, locked treatment, audio read-out | DX-3…DX-6, PAY-1, WEB-5, WEB-6 |
 | `/diagnose/[id]/clarify` | Up to 2 symptom questions that re-rank | DX-5 |
 | `/diagnose/[id]/review` | Send to agronomist (free) | DX-5, ADM-4 |
+| `/chat` | AI assistant (signed in): answers from the knowledge sources, the disease guide and Google Search (beta, under development), with sources; never gives doses | |
+| `/call` | Choose whom to call: the AI voice agent (beta, under development; speech in the browser, answers from `/api/chat`) or Krishi Call Centre 16123 | |
+| `/packages` | Services and prices, written by admins | |
 | `/pay/[id]` | CaaS: number → code → polling → paid / low balance / expired / 3 wrong codes / "we'll SMS you" | PAY-1…PAY-9 |
 | `/prescriptions` | History (number verified once) | ID-1 |
 | `/prescriptions/[ref]` | Prescription, SMS preview, receipt, free re-send, print | SMS-1, SMS-3, SMS-4 |
@@ -47,7 +50,7 @@ Admin sign-in accepts any password of 4+ characters and any 6-digit TOTP. OTP co
 ### Dealer mode (`src/app/dealer`)
 | Route | What it is | SRS |
 |---|---|---|
-| `/dealer/onboard` | Shop details + OTP once → 30-day device sign-in | ID-3 |
+| `/dealer/onboard` | Sign up (shop, number, 4-digit PIN) or sign in, 30 days. A new dealer sees a waiting screen and can use nothing until an admin approves the shop at `/admin/dealers` (the dealer gets an SMS). Forgot PIN: an admin presses Reset PIN there, the dealer gets a 6-digit code valid for 24 h | ID-3 |
 | `/dealer` | Today / month commission, 14-day sales, recent sales | DLR-4 |
 | `/dealer/diagnose`, `/dealer/diagnose/[id]` (+ clarify, review) | Same diagnosis flow, tagged to the dealer | DLR-1 |
 | `/dealer/pay/[id]` | Code goes to the **farmer's** phone | DLR-2, DLR-3 |
@@ -63,18 +66,35 @@ Admin sign-in accepts any password of 4+ characters and any 6-digit TOTP. OTP co
 | `/admin/live-log` | Live Applink requests and callbacks, masked numbers | ADM-2 |
 | `/admin/review`, `/admin/review/[id]` | Uncertain cases and disputes → verdict, training label | ADM-4 |
 | `/admin/payments` | Ledger, state machine, reconcile, manual refund, CSV | PAY-10, R-10, ADM-7 |
-| `/admin/alerts` | Outbreak-suggested alerts, composer with recipient preview | SUB-6…SUB-8 |
+| `/admin/alerts` | Outbreak-suggested alerts, composer (recipient count shown once scheduled) | SUB-6…SUB-8 |
 | `/admin/heatmap` | Disease × upazila, cells under 5 hidden | ADM-5 |
 | `/admin/kb`, `/admin/kb/[code]` | Knowledge base: draft → review → approved → published, SMS length check, brand check | ADM-3, R-6, R-7 |
-| `/admin/model` | Live vs shadow model, macro-F1, calibration, per-class metrics | NFR-2 |
+| `/admin/packages` | Add, edit, hide and delete packages. Billed packages always show the Settings price | |
+| `/admin/kb/sources` | Files, texts and images the AI assistant answers from: add, view and correct the extracted text, switch on/off, delete | |
+| `/admin/model` | Gemini model + fallback, prompt version, confidence gate, last field evaluation (per class) | NFR-2 |
 | `/admin/dealers` | Commission, fraud flag (> 30% to the same 5 numbers), CSV | DLR-5, ADM-7 |
 | `/admin/subscribers` | Subscription mirror and reconciliation | SUB-4, SUB-5 |
 | `/admin/team`, `/admin/settings` | Roles; prices (৳2–10, ৳1–70), confidence gate | ADM-6, R-1 |
 
-## Wiring the real backend
+## How the frontend talks to the backend
 
-Replace the function bodies in `src/lib/api.ts` with `fetch` calls to the FastAPI service; the pages only call those functions.
-Session state (`src/lib/session.tsx`) is localStorage for the demo; in production it comes from the 90-day cookie, the dealer JWT and the staff session.
+The pages are wired to the real API; there are no mock functions left in the browser.
+
+- **`src/lib/api.ts`** is the only place that calls the API. Every page calls a function from it; each function wraps one endpoint through `apiFetch()`, which sends the session cookies, adds the `x-kk-scenario` header in demo mode, times out (20 s by default) and turns `{ error: { code, message } }` responses into a thrown `ApiError { status, code, message, data }`.
+- **Sessions** are httpOnly cookies set by the server (`kk_f` farmer 90 days, `kk_d` dealer 30 days, `kk_a` staff 12 hours). `src/lib/session.tsx` loads them from `GET /api/me`, `/api/subscription`, `/api/dealer/me` and `/api/admin/me` and exposes refresh / sign-out functions. Only the Demo scenario is kept in `localStorage`.
+- **Public settings** (prices, confidence gate, USSD code, helpline) come from `GET /api/config` via `useConfig()` (`src/lib/config.tsx`); the constants in `src/lib/data.ts` are only the fallback while it loads.
+- **Paid content never ships to the browser.** `src/lib/data.ts` keeps the free disease info; the treatment comes back only in `GET /api/prescriptions/[ref]` for the farmer who paid or the dealer who sold it.
+- Every call has a loading state, an error notice and a retry button. If the sessions can't be loaded at all, a "Can't reach the server" notice with retry is shown instead of treating the user as signed out.
+- The service worker (`public/sw.js`) never caches `/api/*`.
+
+Reference: `docs/BACKEND_PLAN.md` (§1 frontend changes, §6 every endpoint and role, §12 go-live checklist), `docs/APPLINK_CONTRACTS.md`, `docs/WIRING_STATUS.md`.
+The API test collection from step T1 (`tests/api.http`, `scripts/api-e2e.ts`) is not in the repository yet.
+
+### Demo mode: the stage fallback
+
+Set `NEXT_PUBLIC_DEMO_MODE=true` with `GEMINI_MODE=mock` and `APPLINK_MODE=mock` (the server refuses demo mode with a live mode).
+The Demo controls then appear in the top bar; the chosen scenario is sent as `x-kk-scenario` and the server's mock Gemini and Applink clients follow it (confident / uncertain / retake / healthy; payment success / wrong code once / low balance / expired / slow notification).
+Nothing leaves the server, so the whole flow can be shown on stage if Applink, Gemini or the network fails. In mock mode any 6-digit code works except `000000`, which is always wrong.
 
 The old Oracle-VM Applink proxy is archived in `infra/_archive/`; the backend below calls Applink directly through Fixie.
 
@@ -96,6 +116,7 @@ Copy `.env.example` to `.env.local` and fill it in. Set the same names in Vercel
 | `NEXT_PUBLIC_DEMO_MODE` | optional | `true` shows the Demo controls; only allowed with both modes on `mock` |
 | `GEMINI_MODE` | optional | `mock` (default) or `live` |
 | `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODEL` | `GEMINI_MODE=live` | Google AI Studio key; Flash model; optional Flash-Lite fallback |
+| `GEMINI_WEB_SEARCH` | optional | `on` (default) or `off`: lets the AI assistant use Google Search. Needs a key with billing; without quota the assistant answers from the knowledge base only |
 | `APPLINK_MODE` | optional | `mock` (default) or `live` |
 | `APPLINK_BASE_URL` | optional | default `https://api.applink.com.bd` |
 | `APPLINK_APP_ID`, `APPLINK_PASSWORD` | `APPLINK_MODE=live` | Farmer app credentials |
@@ -128,7 +149,7 @@ Other scripts: `npm run applink-smoke -- 019XXXXXXXX [--ip]` (Fixie + allow-list
 
 ### Mock vs live
 
-- **Mock** (default): nothing leaves the server. Gemini and Applink answers follow the Demo controls scenario (`x-kk-scenario` header). Callbacks can be simulated with `POST /api/dev/callback` and USSD with `/api/ussd/simulate`. The OTP code is `123456`.
+- **Mock** (default): nothing leaves the server. Gemini and Applink answers follow the Demo controls scenario (`x-kk-scenario` header). Callbacks can be simulated with `POST /api/dev/callback` and USSD with `/api/ussd/simulate`. Any 6-digit OTP works except `000000` (always wrong).
 - **Live**: `GEMINI_MODE=live` and/or `APPLINK_MODE=live`. The scenario header is ignored for live parts. Real SMS and real charges happen.
 - `NEXT_PUBLIC_DEMO_MODE=true` is rejected together with a live mode.
 - `/api/health` reports the database status and the two modes.
@@ -166,12 +187,21 @@ curl -X POST -H "Authorization: Bearer $JOBS_SECRET" https://kaththokra.vercel.a
 Setup: add `JOBS_SECRET` to Vercel and as a GitHub repository secret (Settings → Secrets and variables → Actions) for `.github/workflows/cron-jobs.yml`.
 Vercel sets `CRON_SECRET` itself when the project has crons (`vercel.json`). `.github/workflows/ci.yml` runs typecheck and build on every push and PR.
 
+### AI assistant (RAG)
+
+1. An admin or agronomist adds a source at `/admin/kb/sources`. After the response, the server extracts the text (`src/server/rag/extract.ts`: Gemini reads PDFs and images, Word and text files are read directly), splits it into chunks of about 1,200 characters and stores one `gemini-embedding-2` vector per chunk in `kbChunks`. The model is not fine-tuned: a source counts from the next question on.
+2. `POST /api/chat` (`src/server/services/chat.ts`) finds the 6 closest chunks, adds the published disease entries (free fields only) and lets Gemini search Google. The reply lists the sources used. If search is off or over quota, `web` is `"unavailable"` and the answer comes without it.
+3. Doses are the paid prescription: the prompt forbids them and `stripDoses()` removes any sentence that still has one.
+
+Limits: 4 MB per file (Vercel's request limit), 60 pages per PDF. Vectors are compared in memory, which is fine up to roughly 10,000 chunks; past that, switch `src/server/rag/retrieve.ts` to Atlas Vector Search. Changing the embedding model means pressing "Retry" on every source. New indexes: run `npm run indexes`.
+
 ### Rate limits
 
 Diagnose: 10/min per IP and 30/day per IP or farmer (a dealer session has 30/min and 300/day per dealer instead of the IP day cap). OTP: 3 per 10 min per number. Payment: 5 per 10 min per number. Admin sign-in: 5 failed attempts per 15 min per IP.
+Chat: 8 questions/min and 60/day per farmer.
 Over the limit: HTTP 429 `{ "error": { "code": "RATE_LIMITED", "message", "retryAfter" } }` (seconds) and a `Retry-After` header.
 
 ## Content note
 
-Treatment text in `src/lib/data.ts` is **sample content** for UI work and is flagged as such on every prescription.
+Treatment text in `src/server/kb/seed-data.ts` is **demo data** that no agronomist has approved. It is labelled as demo data on the result, the prescription, the SMS and in the admin console.
 It must be replaced by agronomist-approved KB entries before any real use (BR R-7).

@@ -36,7 +36,7 @@ type Cache = { key?: string; ai?: GoogleGenAI };
 const g = globalThis as typeof globalThis & { __kkGemini?: Cache };
 const cache: Cache = (g.__kkGemini ??= {});
 
-function client(apiKey: string): GoogleGenAI {
+export function geminiClient(apiKey: string): GoogleGenAI {
   if (cache.key !== apiKey || !cache.ai) {
     // Our own retry policy only: the SDK would otherwise retry up to 5 times.
     cache.ai = new GoogleGenAI({ apiKey, httpOptions: { retryOptions: { attempts: 1 } } });
@@ -45,7 +45,7 @@ function client(apiKey: string): GoogleGenAI {
   return cache.ai;
 }
 
-function isTransient(err: unknown): boolean {
+export function isTransient(err: unknown): boolean {
   if (err instanceof ApiError) return err.status === 429 || err.status >= 500;
   const name = (err as Error)?.name;
   return name === "TimeoutError" || name === "AbortError" || name === "TypeError"; // TypeError = fetch/network failure
@@ -81,7 +81,7 @@ export async function classifyLeaf(input: ClassifyInput): Promise<ClassifyResult
     return { output, model: MOCK_MODEL, ms: Date.now() - started };
   }
 
-  const ai = client(env.GEMINI_API_KEY!);
+  const ai = geminiClient(env.GEMINI_API_KEY!);
   const outputSchema = buildOutputSchema(codes);
   const models = [env.GEMINI_MODEL!, env.GEMINI_FALLBACK_MODEL].filter((m): m is string => !!m);
   let modelIdx = 0;

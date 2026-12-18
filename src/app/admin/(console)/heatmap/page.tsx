@@ -2,12 +2,16 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { LoadFailed, Loading, useLoad } from "@/components/admin/Load";
 import { AdminHeader, Card } from "@/components/admin/Shell";
 import { Segmented } from "@/components/ui/Form";
-import { ALERTS, HEAT, HEAT_DISEASES, HEAT_UPAZILAS, OUTBREAK_THRESHOLD } from "@/lib/admin-data";
+import { canAccess } from "@/lib/admin-types";
+import type { AlertItem } from "@/lib/admin-types";
+import { getAdminAlerts, getHeatmap } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { disease, upazila } from "@/lib/data";
 import { useT } from "@/lib/i18n";
+import { useSession } from "@/lib/session";
 import type { CropId } from "@/lib/types";
 
 const STEPS = [
@@ -24,24 +28,36 @@ export default function HeatmapPage() {
   const { t, n } = useT();
   const [crop, setCrop] = useState<"all" | CropId>("all");
   const [hover, setHover] = useState<{ r: number; c: number } | null>(null);
-  const rows = HEAT_DISEASES.map((code, i) => ({ code, i })).filter((r) => crop === "all" || disease(r.code)?.crop === crop);
+  const { admin } = useSession();
+  const canAlerts = canAccess(admin?.role, "/admin/alerts");
+  // The crop filter runs on the server (?crop=).
+  const res = useLoad(() => getHeatmap(crop === "all" ? undefined : crop), [crop]);
+  // Alert rings are an overlay: roles without alert access (or a failure) just don't see them.
+  const al = useLoad(() => (canAlerts ? getAdminAlerts().catch(() => [] as AlertItem[]) : Promise.resolve([] as AlertItem[])), [canAlerts]);
+  const map = res.data;
+  const HEAT_DISEASES = map?.diseases ?? [];
+  const HEAT_UPAZILAS = map?.upazilas ?? [];
+  const HEAT = map?.cells ?? [];
+  const OUTBREAK_THRESHOLD = map?.threshold ?? 5;
+  const days = map?.days ?? 30;
+  const rows = HEAT_DISEASES.map((code, i) => ({ code, i }));
 
-  const alertFor = (code: string, upz: string) => ALERTS.find((a) => a.diseaseCode === code && a.upazilas.includes(upz));
+  const alertFor = (code: string, upz: string) => (al.data ?? []).find((a) => a.diseaseCode === code && a.upazilas.includes(upz));
 
-  const hotspots = HEAT_DISEASES.flatMap((code, r) => HEAT_UPAZILAS.map((u, c) => ({ code, u, v: HEAT[r][c] })))
-    .filter((x) => x.v >= OUTBREAK_THRESHOLD && (crop === "all" || disease(x.code)?.crop === crop))
+  const hotspots = HEAT_DISEASES.flatMap((code, r) => HEAT_UPAZILAS.map((u, c) => ({ code, u, v: HEAT[r]?.[c] ?? null })))
+    .filter((x): x is { code: string; u: string; v: number } => x.v !== null && x.v >= OUTBREAK_THRESHOLD)
     .sort((a, b) => b.v - a.v)
     .slice(0, 5);
 
-  const hv = hover ? HEAT[hover.r][hover.c] : null;
+  const hv = hover ? (HEAT[hover.r]?.[hover.c] ?? null) : undefined;
 
   return (
     <div>
       <AdminHeader
         title={t("রোগের মানচিত্র", "Outbreak map")}
         description={t(
-          "গত ৭ দিনে নিশ্চিত রোগ নির্ণয়, উপজেলা অনুযায়ী। ৫টির কম হলে ঘর লুকানো থাকে।",
-          "Confident diagnoses in the last 7 days, by upazila. Cells with fewer than 5 cases are hidden.",
+          `গত ${n(days)} দিনে নিশ্চিত রোগ নির্ণয়, উপজেলা অনুযায়ী। ${n(OUTBREAK_THRESHOLD)}টির কম হলে ঘর লুকানো থাকে।`,
+          `Confident diagnoses in the last ${days} days, by upazila. Cells with fewer than ${OUTBREAK_THRESHOLD} cases are hidden.`,
         )}
         actions={
           <Segmented<"all" | CropId>
@@ -59,6 +75,11 @@ export default function HeatmapPage() {
         }
       />
 
+      {res.error ? (
+        <LoadFailed error={res.error} onRetry={() => void res.reload()} />
+      ) : !map ? (
+        <Loading rows={4} />
+      ) : (
       <div className="grid gap-6 xl:grid-cols-[1fr_18rem]">
         <Card>
           <div className="overflow-x-auto p-4">
@@ -79,8 +100,8 @@ export default function HeatmapPage() {
                   <tr key={code}>
                     <th className="whitespace-nowrap pr-3 text-left text-[0.8rem] font-medium text-ink">{t(disease(code)?.name ?? { bn: code, en: code })}</th>
                     {HEAT_UPAZILAS.map((u, c) => {
-                      const v = HEAT[i][c];
-                      const s = stepFor(v);
+                      const v = HEAT[i]?.[c] ?? null;
+                      const s = v === null ? undefined : stepFor(v);
                       const al = alertFor(code, u);
                       return (
                         <td key={u} className="p-0">
@@ -88,7 +109,7 @@ export default function HeatmapPage() {
                             type="button"
                             onMouseEnter={() => setHover({ r: i, c })}
                             onFocus={() => setHover({ r: i, c })}
-                            aria-label={`${disease(code)?.name.en}, ${upazila(u)?.name.en}: ${v < OUTBREAK_THRESHOLD ? "fewer than 5" : v}`}
+                            aria-label={`${disease(code)?.name.en}, ${upazila(u)?.name.en}: ${v === null || v < OUTBREAK_THRESHOLD ? `fewer than ${OUTBREAK_THRESHOLD}` : v}`}
                             className={cn(
                               "flex h-10 w-full items-center justify-center rounded-md text-[0.8rem] font-medium tabular-nums",
                               al?.status === "suggested" && "ring-2 ring-crest ring-offset-1",
@@ -100,7 +121,7 @@ export default function HeatmapPage() {
                                 : { background: "repeating-linear-gradient(135deg, var(--color-mist) 0 4px, #fff 4px 8px)", color: "var(--color-ink-3)" }
                             }
                           >
-                            {s ? n(v) : ""}
+                            {s && v !== null ? n(v) : ""}
                           </button>
                         </td>
                       );
@@ -135,12 +156,12 @@ export default function HeatmapPage() {
         <div className="space-y-6">
           <Card title={t("বিস্তারিত", "Details")}>
             <div className="px-5 pb-5 pt-2 text-sm">
-              {hover && hv !== null ? (
+              {hover && hv !== undefined ? (
                 <>
                   <p className="font-medium">{t(disease(HEAT_DISEASES[hover.r])?.name ?? { bn: "", en: "" })}</p>
                   <p className="text-ink-2">{t(upazila(HEAT_UPAZILAS[hover.c])?.name ?? { bn: "", en: "" })}</p>
-                  <p className="mt-2 text-2xl font-semibold">{hv < OUTBREAK_THRESHOLD ? t("৫-এর কম", "Under 5") : n(hv)}</p>
-                  <p className="text-ink-3">{t("নিশ্চিত কেস, ৭ দিন", "confident cases, 7 days")}</p>
+                  <p className="mt-2 text-2xl font-semibold">{hv === null || hv < OUTBREAK_THRESHOLD ? t(`${n(OUTBREAK_THRESHOLD)}-এর কম`, `Under ${OUTBREAK_THRESHOLD}`) : n(hv)}</p>
+                  <p className="text-ink-3">{t(`নিশ্চিত কেস, ${n(days)} দিন`, `confident cases, ${days} days`)}</p>
                 </>
               ) : (
                 <p className="text-ink-3">{t("কোনো ঘরের উপর রাখুন।", "Hover a cell to see details.")}</p>
@@ -148,6 +169,7 @@ export default function HeatmapPage() {
             </div>
           </Card>
           <Card title={t("সবচেয়ে বেশি", "Top hotspots")}>
+            {hotspots.length === 0 ? <p className="px-5 pb-4 pt-3 text-sm text-ink-3">{t("এখনো কোনো হটস্পট নেই", "No hotspots yet")}</p> : null}
             <ol className="space-y-2.5 px-5 pb-5 pt-3 text-sm">
               {hotspots.map((h, i) => (
                 <li key={`${h.code}-${h.u}`} className="flex items-baseline justify-between gap-3">
@@ -167,6 +189,7 @@ export default function HeatmapPage() {
           </Card>
         </div>
       </div>
+      )}
     </div>
   );
 }

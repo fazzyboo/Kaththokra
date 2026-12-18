@@ -3,11 +3,12 @@ import type { SubRow } from "@/lib/admin-data";
 import { applink } from "../applink/client";
 import { bodies } from "../applink/bodies";
 import { ApplinkError } from "../applink/errors";
+import type { ChargingInfoEntry } from "../applink/types";
 import type { AdminAuth } from "../auth/session";
 import { cols } from "../db/collections";
 import type { SubscriptionDoc } from "../db/types";
 import { log } from "../lib/log";
-import { maskMsisdn } from "../lib/msisdn";
+import { fromApplink, maskMsisdn } from "../lib/msisdn";
 import { audit } from "./audit";
 import { mirrorStatus } from "./subscription";
 
@@ -62,31 +63,41 @@ export async function reconcileSubscribers(limit = 500, actor?: AdminAuth, opts:
   const result: ReconcileResult = { checked: 0, changed: 0, failed: 0 };
   for (let i = 0; i < subs.length; i += 10) {
     const batch = subs.slice(i, i + 10);
-    await Promise.all(
-      batch.map(async (s) => {
-        try {
-          const res = await applink("subscription/getSubscriberChargingInfo", bodies.chargingInfo(s._id));
-          const status = res.subscriptionStatus ? mirrorStatus(res.subscriptionStatus) : s.status;
-          const now = new Date();
-          await subscriptions.updateOne(
-            { _id: s._id },
-            {
-              $set: {
-                status,
-                lastReconciledAt: now,
-                ...(res.lastChargedDate ? { lastChargedAt: res.lastChargedDate } : {}),
-                ...(status !== s.status ? { updatedAt: now } : {}),
-              },
-            },
-          );
-          result.checked++;
-          if (status !== s.status) result.changed++;
-        } catch (err) {
-          result.failed++;
-          log.warn("subscription.reconcile_failed", { msisdn: maskMsisdn(s._id), errorCode: err instanceof ApplinkError ? err.code : "INTERNAL" });
-        }
-      }),
-    );
+    // One call per batch: subscriberIds is an array of up to 10 numbers; each answer is a
+    // destinationResponses entry with its own statusCode.
+    let entries: ChargingInfoEntry[];
+    try {
+      const res = await applink("subscription/getSubscriberChargingInfo", bodies.chargingInfo(batch.map((s) => s._id)));
+      entries = Array.isArray(res.destinationResponses) ? res.destinationResponses : [];
+    } catch (err) {
+      result.failed += batch.length;
+      log.warn("subscription.reconcile_failed", { count: batch.length, errorCode: err instanceof ApplinkError ? err.code : "INTERNAL" });
+      continue;
+    }
+    const byMsisdn = new Map(entries.map((e) => [fromApplink(String(e.subscriberId ?? "")), e]));
+    for (const s of batch) {
+      const e = byMsisdn.get(s._id);
+      if (!e || e.statusCode !== "S1000") {
+        result.failed++;
+        log.warn("subscription.reconcile_failed", { msisdn: maskMsisdn(s._id), errorCode: e?.statusCode ?? "MISSING_ENTRY" });
+        continue;
+      }
+      const status = e.subscriptionStatus ? mirrorStatus(e.subscriptionStatus) : s.status;
+      const now = new Date();
+      await subscriptions.updateOne(
+        { _id: s._id },
+        {
+          $set: {
+            status,
+            lastReconciledAt: now,
+            ...(e.lastChargedDate ? { lastChargedAt: e.lastChargedDate } : {}),
+            ...(status !== s.status ? { updatedAt: now } : {}),
+          },
+        },
+      );
+      result.checked++;
+      if (status !== s.status) result.changed++;
+    }
   }
   if (actor) await audit(actor.admin._id, "subscribers.reconcile", "subscription", "*", { ...result });
   log.info("subscription.reconciled", { ...result });

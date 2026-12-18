@@ -1,11 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import { LoadFailed, Loading, useErrorText, useLoad } from "@/components/admin/Load";
 import { AdminHeader, Card, Table, Td, Th, statusTone } from "@/components/admin/Shell";
 import { Button } from "@/components/ui/Button";
-import { Badge, Notice } from "@/components/ui/Display";
-import { sleep } from "@/lib/api";
-import { SUBS, SUBSCRIBERS } from "@/lib/admin-data";
+import { Badge, EmptyState, Notice } from "@/components/ui/Display";
+import type { ReconcileResult } from "@/lib/admin-types";
+import { getAdminKpis, getSubscribers, reconcileSubscribers } from "@/lib/api";
 import { cropName, upazila } from "@/lib/data";
 import { useT } from "@/lib/i18n";
 
@@ -15,16 +16,28 @@ import { useT } from "@/lib/i18n";
  */
 export default function SubscribersPage() {
   const { t, n, date } = useT();
-  const [rows, setRows] = useState(SUBS);
+  const errText = useErrorText();
+  const res = useLoad(() => getSubscribers(), []);
+  // Weekly totals come from the dashboard KPIs (same source as the dashboard tile).
+  const totals = useLoad(() => getAdminKpis(7).then((k) => k.subscribers), []);
+  const rows = res.data ?? [];
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<ReconcileResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const reconcile = async () => {
     setBusy(true);
-    await sleep(1200);
-    setBusy(false);
-    setRows((rs) => rs.map((r) => ({ ...r, reconciled: true })));
-    setDone(true);
+    setError(null);
+    setDone(null);
+    try {
+      setDone(await reconcileSubscribers());
+      void res.reload();
+      void totals.reload();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -43,9 +56,9 @@ export default function SubscribersPage() {
       />
       <div className="mb-5 grid grid-cols-3 gap-3">
         {[
-          { k: t("নিবন্ধিত", "Registered"), v: n(SUBSCRIBERS.total) },
-          { k: t("এই সপ্তাহে নতুন", "New this week"), v: n(SUBSCRIBERS.newThisWeek) },
-          { k: t("এই সপ্তাহে বন্ধ", "Stopped this week"), v: n(SUBSCRIBERS.churnThisWeek) },
+          { k: t("নিবন্ধিত", "Registered"), v: totals.data ? n(totals.data.total) : "—" },
+          { k: t("এই সপ্তাহে নতুন", "New this week"), v: totals.data ? n(totals.data.newThisWeek) : "—" },
+          { k: t("এই সপ্তাহে বন্ধ", "Stopped this week"), v: totals.data ? n(totals.data.churnThisWeek) : "—" },
         ].map((s) => (
           <div key={s.k} className="rounded-2xl border border-line bg-paper px-4 py-3.5">
             <p className="text-sm text-ink-3">{s.k}</p>
@@ -54,10 +67,27 @@ export default function SubscribersPage() {
         ))}
       </div>
       {done ? (
-        <Notice tone="leaf" className="mb-4">
-          {t("সব নম্বর মিলেছে।", "All numbers reconciled.")}
+        <Notice tone={done.failed ? "sun" : "leaf"} className="mb-4">
+          {done.failed === 0 && done.changed === 0
+            ? t(`সব নম্বর মিলেছে (${n(done.checked)}টি দেখা হয়েছে)।`, `All numbers reconciled (${done.checked} checked).`)
+            : t(
+                `${n(done.checked)}টি দেখা হয়েছে, ${n(done.changed)}টি বদলেছে, ${n(done.failed)}টি যাচাই করা যায়নি।`,
+                `${done.checked} checked, ${done.changed} changed, ${done.failed} could not be checked.`,
+              )}
         </Notice>
       ) : null}
+      {error ? (
+        <Notice tone="alarm" className="mb-4">
+          {error}
+        </Notice>
+      ) : null}
+      {res.error ? (
+        <LoadFailed error={res.error} onRetry={() => void res.reload()} />
+      ) : res.loading ? (
+        <Loading rows={4} />
+      ) : rows.length === 0 ? (
+        <EmptyState icon="users" title={t("এখনো কোনো গ্রাহক নেই", "No subscribers yet")} />
+      ) : (
       <Card>
         <Table>
           <thead>
@@ -88,6 +118,7 @@ export default function SubscribersPage() {
           </tbody>
         </Table>
       </Card>
+      )}
     </div>
   );
 }

@@ -5,7 +5,7 @@ import "server-only";
   Callers should pass masked msisdns anyway; this is the safety net.
 */
 
-const SECRET_KEY = /pass(word)?|secret|token|pepper|authorization|cookie|api[-_]?key|^otp$|^code$/i;
+const SECRET_KEY = /pass(word)?|secret|token|pepper|authorization|cookie|api[-_]?key|^otp$|^code$|^nid|^dob/i;
 const PHONE_VALUE = /(?:tel:)?(?:\+?88)?01[3-9]\d{8}/g;
 
 /** Note: a key named `code` is treated as an OTP and redacted; log error codes as `errorCode`. */
