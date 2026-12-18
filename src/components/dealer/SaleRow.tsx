@@ -19,8 +19,10 @@ export function SaleRow({ s }: { s: DealerSale }) {
   const { t, tk, d, date } = useT();
   const dis = disease(s.diseaseCode);
   const st = STATUS[s.status];
-  return (
-    <Link href={`/dealer/share/${s.ref}`} className="flex items-center gap-3 px-4 py-3.5 hover:bg-mist/70">
+  // Failed sales have no prescription: the API sends the payment id as `ref`, so don't link those.
+  const hasRx = s.ref.startsWith("PD-");
+  const inner = (
+    <>
       <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-mist">
         <CropGlyph crop={s.crop} size={28} />
       </span>
@@ -34,6 +36,13 @@ export function SaleRow({ s }: { s: DealerSale }) {
         <span className="text-[0.95rem] font-medium">{s.commission ? `+${tk(s.commission, 2)}` : "—"}</span>
         <Badge tone={st.tone}>{t(st.bn, st.en)}</Badge>
       </span>
+    </>
+  );
+  return hasRx ? (
+    <Link href={`/dealer/share/${s.ref}`} className="flex items-center gap-3 px-4 py-3.5 hover:bg-mist/70">
+      {inner}
     </Link>
+  ) : (
+    <div className="flex items-center gap-3 px-4 py-3.5">{inner}</div>
   );
 }

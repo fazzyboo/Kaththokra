@@ -1,12 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/farmer/Shell";
 import { Button, LinkButton } from "@/components/ui/Button";
 import { KeyValue, Notice, Panel } from "@/components/ui/Display";
 import { Field, PhoneInput, TextArea } from "@/components/ui/Form";
 import { Icon } from "@/components/ui/Icon";
-import { queueForReview } from "@/lib/api";
+import { isApiError, queueForReview } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import { normalizeMsisdn } from "@/lib/phone";
 import { useSession } from "@/lib/session";
@@ -14,18 +14,36 @@ import { useSession } from "@/lib/session";
 /** Send an uncertain case to the agronomist review queue (DX-5, ADM-4). Always free. */
 export function ReviewRequest({ id, base }: { id: string; base: string }) {
   const { t, d } = useT();
-  const { msisdn } = useSession();
-  const [phone, setPhone] = useState(msisdn ? msisdn.slice(2) : "");
+  const { msisdnLocal } = useSession();
+  const [phone, setPhone] = useState(msisdnLocal ?? "");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [ticket, setTicket] = useState<string | null>(null);
-  const valid = normalizeMsisdn(phone) !== null;
+  const [error, setError] = useState<string | null>(null);
+  const normalized = normalizeMsisdn(phone);
+  const valid = normalized !== null;
+  const home = base.startsWith("/dealer") ? "/dealer" : "/home";
+
+  // The session loads after mount; prefill once it arrives unless the user already typed.
+  useEffect(() => {
+    if (msisdnLocal) setPhone((cur) => cur || msisdnLocal);
+  }, [msisdnLocal]);
 
   const submit = async () => {
+    if (!normalized) return;
     setBusy(true);
-    const r = await queueForReview(id);
-    setBusy(false);
-    setTicket(r.ticket);
+    setError(null);
+    try {
+      const r = await queueForReview(id, normalized, note);
+      setTicket(r.ticket);
+    } catch (e) {
+      if (isApiError(e) && e.code === "CONFLICT")
+        setError(t("শুধু অনিশ্চিত ফলাফল কৃষিবিদের কাছে পাঠানো যায়।", "Only uncertain results can be sent to an agronomist."));
+      else if (isApiError(e) && e.status === 404) setError(t("এই ফলাফল পাওয়া যায়নি।", "This result was not found."));
+      else setError(t("পাঠানো যায়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।", "Couldn't send. Check your internet and try again."));
+    } finally {
+      setBusy(false);
+    }
   };
 
   if (ticket) {
@@ -46,7 +64,7 @@ export function ReviewRequest({ id, base }: { id: string; base: string }) {
             ]}
           />
         </Panel>
-        <LinkButton href="/" variant="secondary" size="lg" className="mt-6">
+        <LinkButton href={home} variant="secondary" size="lg" className="mt-6">
           {t("হোমে ফিরুন", "Back to home")}
         </LinkButton>
       </div>
@@ -68,8 +86,9 @@ export function ReviewRequest({ id, base }: { id: string; base: string }) {
           <TextArea id="rv-note" value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
         </Field>
         <Notice icon="wallet">{t("এই সেবা বিনামূল্যে।", "This is free.")}</Notice>
-        <Button size="lg" block icon="send" disabled={!valid} loading={busy} onClick={submit}>
-          {t("পাঠান", "Send for review")}
+        {error ? <Notice tone="alarm">{error}</Notice> : null}
+        <Button size="lg" block icon={error ? "refresh" : "send"} disabled={!valid} loading={busy} onClick={submit}>
+          {error ? t("আবার চেষ্টা করুন", "Try again") : t("পাঠান", "Send for review")}
         </Button>
       </div>
     </div>

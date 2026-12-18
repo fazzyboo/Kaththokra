@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Icon } from "@/components/ui/Icon";
+import { DEMO_MODE } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
@@ -13,7 +14,14 @@ import type { Scenario } from "@/lib/session";
   so every state (uncertain, retake, low balance, wrong code…) can be shown on stage.
   Remove this component when the real API is wired in.
 */
-export function DemoPanel({ align = "right" }: { align?: "right" | "left" }) {
+export function DemoPanel(props: { align?: "right" | "left" }) {
+  // Only on demo builds (NEXT_PUBLIC_DEMO_MODE=true); there the server's Applink/Gemini mocks
+  // follow the chosen scenario via the x-kk-scenario header (see apiFetch).
+  if (!DEMO_MODE) return null;
+  return <DemoPanelControls {...props} />;
+}
+
+function DemoPanelControls({ align = "right" }: { align?: "right" | "left" }) {
   const [open, setOpen] = useState(false);
   const { t } = useT();
   const { scenario, setScenario } = useSession();

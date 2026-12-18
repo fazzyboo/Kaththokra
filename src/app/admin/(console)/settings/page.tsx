@@ -1,23 +1,40 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { LoadFailed, Loading, useErrorText, useLoad } from "@/components/admin/Load";
 import { AdminHeader, Card } from "@/components/admin/Shell";
 import { Button } from "@/components/ui/Button";
 import { KeyValue, Notice } from "@/components/ui/Display";
 import { Field, Segmented, TextInput } from "@/components/ui/Form";
-import { sleep } from "@/lib/api";
-import { CONFIDENCE_GATE, MODEL_VERSION, PRICE_RX, PRICE_SUB_MONTHLY } from "@/lib/data";
+import type { AdminSettings } from "@/lib/admin-types";
+import { getAdminSettings, getModelInfo, saveAdminSettings } from "@/lib/api";
+import { useConfig } from "@/lib/config";
 import { useT } from "@/lib/i18n";
 
 /** Configurable values from the SRS: price within ৳2–10 (CaaS) and ৳1–70 (subscription), confidence gate. */
 export default function AdminSettingsPage() {
   const { t } = useT();
-  const [rx, setRx] = useState(String(PRICE_RX));
-  const [sub, setSub] = useState(String(PRICE_SUB_MONTHLY));
-  const [gate, setGate] = useState(String(CONFIDENCE_GATE));
+  const errText = useErrorText();
+  const config = useConfig();
+  const res = useLoad(() => getAdminSettings(), []);
+  // Shown for reference only; a failure just shows "—".
+  const model = useLoad(() => getModelInfo().catch(() => null), []);
+  const [rx, setRx] = useState("");
+  const [sub, setSub] = useState("");
+  const [gate, setGate] = useState("");
   const [ab, setAb] = useState<"off" | "on">("off");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const v = res.data;
+    if (!v) return;
+    setRx(String(v.priceRx));
+    setSub(String(v.priceSubMonthly));
+    setGate(String(v.confidenceGate));
+    setAb(v.abTest ? "on" : "off");
+  }, [res.data]);
 
   const rxN = Number(rx);
   const subN = Number(sub);
@@ -27,11 +44,42 @@ export default function AdminSettingsPage() {
   const gateBad = !(gateN >= 0.5 && gateN <= 0.95);
 
   const save = async () => {
+    const cur = res.data;
+    if (!cur) return;
+    const patch: Partial<AdminSettings> = {};
+    if (rxN !== cur.priceRx) patch.priceRx = rxN;
+    if (subN !== cur.priceSubMonthly) patch.priceSubMonthly = subN;
+    if (gateN !== cur.confidenceGate) patch.confidenceGate = gateN;
+    if ((ab === "on") !== cur.abTest) patch.abTest = ab === "on";
+    setSaved(false);
+    setError(null);
+    if (Object.keys(patch).length === 0) return setSaved(true);
     setBusy(true);
-    await sleep(700);
-    setBusy(false);
-    setSaved(true);
+    try {
+      res.setData(await saveAdminSettings(patch));
+      setSaved(true);
+      void config.reload(); // farmer pages in this tab pick up the new prices
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
   };
+
+  if (res.error)
+    return (
+      <div>
+        <AdminHeader title={t("সেটিংস", "Settings")} />
+        <LoadFailed error={res.error} onRetry={() => void res.reload()} />
+      </div>
+    );
+  if (res.loading)
+    return (
+      <div>
+        <AdminHeader title={t("সেটিংস", "Settings")} />
+        <Loading rows={3} />
+      </div>
+    );
 
   return (
     <div>
@@ -39,6 +87,11 @@ export default function AdminSettingsPage() {
       {saved ? (
         <Notice tone="leaf" className="mb-5">
           {t("সংরক্ষিত। নতুন মূল্য পরবর্তী পেমেন্ট থেকে কার্যকর।", "Saved. New prices apply from the next payment.")}
+        </Notice>
+      ) : null}
+      {error ? (
+        <Notice tone="alarm" className="mb-5">
+          {error}
         </Notice>
       ) : null}
       <div className="grid gap-6 xl:grid-cols-2">
@@ -76,7 +129,7 @@ export default function AdminSettingsPage() {
             </Field>
             <KeyValue
               rows={[
-                { k: t("লাইভ মডেল", "Live model"), v: <span className="font-mono text-xs">{MODEL_VERSION}</span> },
+                { k: t("লাইভ মডেল", "Live model"), v: <span className="font-mono text-xs">{model.data?.live || "—"}</span> },
                 { k: t("প্রতি ফসলে সপ্তাহে সতর্কবার্তা", "Alerts per crop per week"), v: "2" },
                 { k: t("সতর্কবার্তা পাঠানোর সময়", "Alert send window"), v: "07:00–09:00" },
                 { k: t("ছবি রাখার মেয়াদ", "Photo retention"), v: t("১৮০ দিন", "180 days") },
@@ -99,8 +152,8 @@ export default function AdminSettingsPage() {
         </Card>
       </div>
       <div className="mt-6 flex justify-end">
-        <Button icon="check" disabled={rxBad || subBad || gateBad} loading={busy} onClick={save}>
-          {t("সংরক্ষণ করুন", "Save changes")}
+        <Button icon={error ? "refresh" : "check"} disabled={rxBad || subBad || gateBad} loading={busy} onClick={save}>
+          {error ? t("আবার চেষ্টা করুন", "Try again") : t("সংরক্ষণ করুন", "Save changes")}
         </Button>
       </div>
     </div>

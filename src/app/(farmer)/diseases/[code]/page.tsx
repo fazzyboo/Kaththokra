@@ -6,13 +6,15 @@ import { useParamId } from "@/components/diagnosis/DiagnosisResult";
 import { Disclaimer, PageHeader } from "@/components/farmer/Shell";
 import { LinkButton } from "@/components/ui/Button";
 import { EmptyState, Panel } from "@/components/ui/Display";
-import { DISEASES, PRICE_RX, cropName } from "@/lib/data";
+import { DISEASES, cropName } from "@/lib/data";
+import { useConfig } from "@/lib/config";
 import { useT } from "@/lib/i18n";
 
 export default function DiseaseDetailPage() {
   const params = useParams<{ code: string }>();
   const code = useParamId(params?.code).toUpperCase();
   const { t, tk } = useT();
+  const { priceRx } = useConfig();
   const dis = DISEASES.find((d) => d.code === code);
 
   if (!dis)
@@ -27,6 +29,8 @@ export default function DiseaseDetailPage() {
   return (
     <div>
       <PageHeader back="/diseases" />
+      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start lg:gap-10">
+      <div>
       <span className="inline-flex items-center gap-1.5 rounded-full bg-mist py-1 pl-1.5 pr-3 text-sm text-ink-2">
         <CropGlyph crop={dis.crop} size={20} />
         {t(cropName(dis.crop))}
@@ -62,10 +66,12 @@ export default function DiseaseDetailPage() {
         </section>
       ) : null}
 
-      <Panel className="mt-7 px-4 py-4">
+      </div>
+      <div className="lg:sticky lg:top-6">
+      <Panel className="mt-7 px-4 py-4 lg:mt-0">
         <p className="font-medium">{t("আপনার গাছে কি এই রোগ?", "Does your crop have this?")}</p>
         <p className="mt-1 text-sm text-ink-2">
-          {t(`পাতার ছবি দিন। রোগ নিশ্চিত হলে ${tk(PRICE_RX)}-এ ওষুধ ও মাত্রা পাবেন।`, `Send a leaf photo. If confirmed, get the spray and dose for ${tk(PRICE_RX)}.`)}
+          {t(`পাতার ছবি দিন। রোগ নিশ্চিত হলে ${tk(priceRx)}-এ ওষুধ ও মাত্রা পাবেন।`, `Send a leaf photo. If confirmed, get the spray and dose for ${tk(priceRx)}.`)}
         </p>
         <LinkButton href={`/diagnose?crop=${dis.crop}`} icon="camera" block className="mt-4">
           {t("রোগ নির্ণয় করুন", "Diagnose a leaf")}
@@ -73,6 +79,8 @@ export default function DiseaseDetailPage() {
       </Panel>
       <div className="mt-5">
         <Disclaimer />
+      </div>
+      </div>
       </div>
     </div>
   );

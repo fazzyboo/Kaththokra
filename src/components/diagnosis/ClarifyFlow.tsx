@@ -1,30 +1,45 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/farmer/Shell";
 import { Button, LinkButton } from "@/components/ui/Button";
-import { Notice, Steps } from "@/components/ui/Display";
+import { EmptyState, Notice, Skeleton, Steps } from "@/components/ui/Display";
 import { Icon } from "@/components/ui/Icon";
 import { answerClarify, getDiagnosis } from "@/lib/api";
+import type { DiagnosisView } from "@/lib/api";
+import { useConfig } from "@/lib/config";
 import { cn } from "@/lib/cn";
-import { CLARIFY, HELPLINE } from "@/lib/data";
+import { CLARIFY } from "@/lib/data";
 import { useT } from "@/lib/i18n";
-import type { Diagnosis } from "@/lib/types";
+import { RetryButton } from "./DiagnosisResult";
 
 /** Up to two symptom questions that re-rank the candidates (SRS DX-5). */
 export function ClarifyFlow({ id, base }: { id: string; base: string }) {
   const { t, d } = useT();
   const router = useRouter();
-  const [dx, setDx] = useState<Diagnosis | null>(null);
+  const { helpline } = useConfig();
+  const [dx, setDx] = useState<DiagnosisView | null | undefined>(undefined);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [answerFailed, setAnswerFailed] = useState(false);
   const [step, setStep] = useState(0);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [busy, setBusy] = useState(false);
   const [stillUnsure, setStillUnsure] = useState(false);
 
-  useEffect(() => {
-    setDx(getDiagnosis(id) ?? null);
+  const load = useCallback(async () => {
+    setLoadFailed(false);
+    setDx(undefined);
+    try {
+      setDx(await getDiagnosis(id));
+    } catch {
+      setLoadFailed(true);
+    }
   }, [id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const questions = dx ? CLARIFY.filter((q) => q.crop === dx.crop).slice(0, 2) : [];
   const q = questions[step];
@@ -37,14 +52,51 @@ export function ClarifyFlow({ id, base }: { id: string; base: string }) {
       setStep(step + 1);
       return;
     }
-    setBusy(true);
-    const res = await answerClarify(id, next);
-    setBusy(false);
-    if (res.status === "CONFIDENT") router.replace(`${base}/${id}`);
-    else setStillUnsure(true);
+    await submit(next);
   };
 
-  if (!dx) return null;
+  const submit = async (all: Record<string, number>) => {
+    setBusy(true);
+    setAnswerFailed(false);
+    try {
+      const res = await answerClarify(id, all);
+      if (res.status === "CONFIDENT") router.replace(`${base}/${id}`);
+      else setStillUnsure(true);
+    } catch {
+      setAnswerFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loadFailed)
+    return (
+      <div>
+        <PageHeader back={`${base}/${id}`} title={t("লক্ষণ মিলিয়ে দেখি", "Let's match the signs")} />
+        <Notice tone="alarm">{t("তথ্য আনা যায়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।", "Couldn't load this. Check your internet and try again.")}</Notice>
+        <div className="mt-4">
+          <RetryButton onClick={() => void load()} />
+        </div>
+      </div>
+    );
+
+  if (dx === undefined)
+    return (
+      <div className="space-y-4 pt-8">
+        <Skeleton className="h-8 w-2/3" />
+        <Skeleton className="h-40 w-full" />
+      </div>
+    );
+
+  if (dx === null)
+    return (
+      <EmptyState
+        icon="search"
+        title={t("এই ফলাফল পাওয়া যায়নি", "This result was not found")}
+        body={t("লিংকটি পুরোনো হতে পারে। নতুন করে ছবি দিন।", "The link may be old. Start a new diagnosis.")}
+        action={<LinkButton href={base}>{t("নতুন নির্ণয়", "New diagnosis")}</LinkButton>}
+      />
+    );
 
   if (stillUnsure) {
     return (
@@ -58,8 +110,8 @@ export function ClarifyFlow({ id, base }: { id: string; base: string }) {
           <LinkButton href={`${base}/${id}/review`} size="lg" block icon="user">
             {t("কৃষিবিদকে দেখান (বিনামূল্যে)", "Ask an agronomist (free)")}
           </LinkButton>
-          <LinkButton href={`tel:${HELPLINE}`} variant="secondary" size="lg" block icon="phone">
-            {t(`${d(HELPLINE)}-এ কল করুন`, `Call ${HELPLINE}`)}
+          <LinkButton href={`tel:${helpline}`} variant="secondary" size="lg" block icon="phone">
+            {t(`${d(helpline)}-এ কল করুন`, `Call ${helpline}`)}
           </LinkButton>
         </div>
         <Notice className="mt-5" icon="wallet">
@@ -98,6 +150,12 @@ export function ClarifyFlow({ id, base }: { id: string; base: string }) {
             </Button>
           ) : null}
           {busy ? <p className="mt-4 text-center text-ink-2">{t("আবার হিসাব করা হচ্ছে…", "Re-checking…")}</p> : null}
+          {answerFailed && !busy ? (
+            <div className="mt-4 space-y-3">
+              <Notice tone="alarm">{t("উত্তর পাঠানো যায়নি। আবার চেষ্টা করুন।", "Couldn't send your answers. Please try again.")}</Notice>
+              <RetryButton onClick={() => void submit(answers)} />
+            </div>
+          ) : null}
         </section>
       ) : null}
     </div>

@@ -2,17 +2,20 @@
 
 import { useEffect, useState } from "react";
 import { CropGlyph } from "@/components/CropGlyph";
+import { otpCodeError, otpRequestError } from "@/components/auth/otpErrors";
 import { PageHeader } from "@/components/farmer/Shell";
 import { Button } from "@/components/ui/Button";
 import { Badge, KeyValue, Notice, Panel, SectionTitle, Steps } from "@/components/ui/Display";
 import { Chip, Field, OtpInput, PhoneInput, Select } from "@/components/ui/Form";
 import { Icon } from "@/components/ui/Icon";
-import { requestOtp, sleep, verifyOtp } from "@/lib/api";
-import { CROPS, PRICE_SUB_MONTHLY, UPAZILAS, cropName, upazila } from "@/lib/data";
+import { isApiError, subscribe, unsubscribe, verifySubscription } from "@/lib/api";
+import { useConfig } from "@/lib/config";
+import { CROPS, UPAZILAS, cropName, upazila } from "@/lib/data";
 import { useT } from "@/lib/i18n";
 import { maskMsisdn, normalizeMsisdn } from "@/lib/phone";
 import { useSession } from "@/lib/session";
 import type { CropId } from "@/lib/types";
+import { APPLINK_OTP_LENGTH } from "@/lib/otp";
 
 const RECENT_ALERTS = [
   {
@@ -31,7 +34,8 @@ type Stage = "form" | "otp";
 
 export default function AlertsPage() {
   const { t, tk, d, date } = useT();
-  const { ready, msisdn, verify, subscription, setSubscription } = useSession();
+  const { ready, msisdnLocal, msisdnMasked, refreshFarmer, subscription, refreshSubscription } = useSession();
+  const { priceSubMonthly } = useConfig();
   const [crops, setCrops] = useState<CropId[]>(["rice"]);
   const [upz, setUpz] = useState("SRJ-ULL");
   const [phone, setPhone] = useState("");
@@ -42,10 +46,15 @@ export default function AlertsPage() {
   const [busy, setBusy] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopped, setStopped] = useState(false);
+  /** error on the form step (sending the code) */
+  const [formError, setFormError] = useState<string | null>(null);
+  /** error on the code step; `dead` = ask for a new code */
+  const [codeError, setCodeError] = useState<{ text: string; dead: boolean } | null>(null);
+  const [stopError, setStopError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (msisdn) setPhone(msisdn.slice(2));
-  }, [msisdn]);
+    if (msisdnLocal) setPhone(msisdnLocal);
+  }, [msisdnLocal]);
 
   const normalized = normalizeMsisdn(phone);
   const toggle = (c: CropId) => setCrops((cur) => (cur.includes(c) ? cur.filter((x) => x !== c) : [...cur, c]));
@@ -54,29 +63,56 @@ export default function AlertsPage() {
     setTouched(true);
     if (!normalized || crops.length === 0) return;
     setBusy(true);
-    const r = await requestOtp(normalized);
-    setBusy(false);
-    setRef(r.referenceNo);
-    setStage("otp");
+    setFormError(null);
+    try {
+      const r = await subscribe(crops, upz, normalized);
+      setRef(r.requestId);
+      setCode("");
+      setCodeError(null);
+      setStage("otp");
+    } catch (e) {
+      setFormError(otpRequestError(e, { t, d }));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const confirm = async () => {
     if (!ref || !normalized) return;
     setBusy(true);
-    const r = await verifyOtp(ref, code);
+    setCodeError(null);
+    try {
+      await verifySubscription(ref, code);
+    } catch (e) {
+      setBusy(false);
+      setCode("");
+      setCodeError(otpCodeError(e, { t, d }));
+      return;
+    }
+    // The server registered the subscription and set the farmer cookie: reload both.
+    await refreshFarmer().catch(() => undefined);
     setBusy(false);
-    if (r !== "REGISTERED") return;
-    verify(normalized);
-    setSubscription({ status: "REGISTERED", crops, upazila: upz, since: new Date().toISOString() });
     setStopped(false);
     setStage("form");
   };
 
   const stop = async () => {
     setBusy(true);
-    await sleep(800);
+    setStopError(null);
+    try {
+      await unsubscribe();
+    } catch (e) {
+      setBusy(false);
+      if (isApiError(e) && e.status === 401) {
+        // Session gone on the server: reload it (shows the opt-in form again).
+        await refreshFarmer().catch(() => undefined);
+        return;
+      }
+      setStopError(t("বন্ধ করা যায়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।", "Couldn't turn off alerts. Check your internet and try again."));
+      return;
+    }
+    await refreshSubscription().catch(() => undefined);
     setBusy(false);
-    setSubscription(null);
     setConfirmStop(false);
     setStopped(true);
   };
@@ -107,8 +143,8 @@ export default function AlertsPage() {
                   v: subscription.crops.map((c) => t(cropName(c))).join(", "),
                 },
                 { k: t("এলাকা", "Area"), v: u ? `${t(u.name)}, ${t(u.district)}` : subscription.upazila },
-                { k: t("মূল্য", "Price"), v: t(`${tk(PRICE_SUB_MONTHLY)}/মাস`, `${tk(PRICE_SUB_MONTHLY)}/month`) },
-                { k: t("নম্বর", "Number"), v: msisdn ? d(maskMsisdn(msisdn)) : "—" },
+                { k: t("মূল্য", "Price"), v: t(`${tk(priceSubMonthly)}/মাস`, `${tk(priceSubMonthly)}/month`) },
+                { k: t("নম্বর", "Number"), v: msisdnMasked ? d(msisdnMasked) : "—" },
               ]}
             />
           </div>
@@ -140,9 +176,10 @@ export default function AlertsPage() {
                   {t("না, চালু থাক", "Keep them")}
                 </Button>
                 <Button variant="dark" loading={busy} onClick={stop}>
-                  {t("হ্যাঁ, বন্ধ করুন", "Yes, turn off")}
+                  {stopError ? t("আবার চেষ্টা করুন", "Try again") : t("হ্যাঁ, বন্ধ করুন", "Yes, turn off")}
                 </Button>
               </div>
+              {stopError ? <Notice tone="alarm">{stopError}</Notice> : null}
             </div>
           )}
           <p className="mt-3 text-center text-sm text-ink-3">{t("অথবা SMS করুন: PD STOP", "Or SMS: PD STOP")}</p>
@@ -197,7 +234,7 @@ export default function AlertsPage() {
 
           <div className="rounded-2xl border border-leaf-200 bg-leaf-50/60 px-4 py-4">
             <p className="text-2xl font-semibold text-ink">
-              {tk(PRICE_SUB_MONTHLY)}
+              {tk(priceSubMonthly)}
               <span className="text-base font-normal text-ink-2">{t(" / মাস", " / month")}</span>
             </p>
             <ul className="mt-2 space-y-1 text-[0.95rem] text-ink-2">
@@ -207,8 +244,9 @@ export default function AlertsPage() {
             </ul>
           </div>
 
-          <Button size="lg" block icon="sms" loading={busy} onClick={start}>
-            {t("কোড পাঠান", "Send code")}
+          {formError ? <Notice tone="alarm">{formError}</Notice> : null}
+          <Button size="lg" block icon={formError ? "refresh" : "sms"} loading={busy} onClick={start}>
+            {formError ? t("আবার চেষ্টা করুন", "Try again") : t("কোড পাঠান", "Send code")}
           </Button>
           <p className="text-center text-sm text-ink-3">
             {t(
@@ -221,15 +259,28 @@ export default function AlertsPage() {
         <div className="mt-6 space-y-4">
           <p className="text-[1.02rem]">
             {t(
-              `${d(maskMsisdn(normalized ?? ""))} নম্বরে কোড গেছে। কোড দিলে ${tk(PRICE_SUB_MONTHLY)}/মাসে সতর্কবার্তা চালু হবে।`,
-              `Code sent to ${maskMsisdn(normalized ?? "")}. Entering it turns on alerts at ${tk(PRICE_SUB_MONTHLY)}/month.`,
+              `${d(maskMsisdn(normalized ?? ""))} নম্বরে কোড গেছে। কোড দিলে ${tk(priceSubMonthly)}/মাসে সতর্কবার্তা চালু হবে।`,
+              `Code sent to ${maskMsisdn(normalized ?? "")}. Entering it turns on alerts at ${tk(priceSubMonthly)}/month.`,
             )}
           </p>
-          <OtpInput label={t("কোড", "Code")} value={code} onChange={setCode} autoFocus />
-          <Button size="lg" block disabled={code.length !== 6} loading={busy} onClick={confirm}>
-            {t("সতর্কবার্তা চালু করুন", "Turn on alerts")}
-          </Button>
-          <button onClick={() => setStage("form")} className="w-full text-center text-sm text-ink-3 underline underline-offset-2">
+          <OtpInput length={APPLINK_OTP_LENGTH} label={t("কোড", "Code")} value={code} onChange={setCode} invalid={!!codeError} autoFocus disabled={busy || !!codeError?.dead} />
+          {codeError ? <Notice tone="alarm">{codeError.text}</Notice> : null}
+          {codeError?.dead ? (
+            <Button size="lg" block icon="sms" loading={busy} onClick={start}>
+              {t("আবার কোড পাঠান", "Resend code")}
+            </Button>
+          ) : (
+            <Button size="lg" block disabled={code.length !== APPLINK_OTP_LENGTH} loading={busy} onClick={confirm}>
+              {t("সতর্কবার্তা চালু করুন", "Turn on alerts")}
+            </Button>
+          )}
+          <button
+            onClick={() => {
+              setCodeError(null);
+              setStage("form");
+            }}
+            className="w-full text-center text-sm text-ink-3 underline underline-offset-2"
+          >
             {t("পেছনে যান", "Go back")}
           </button>
         </div>

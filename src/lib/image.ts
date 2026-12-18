@@ -1,6 +1,6 @@
 /*
   On-phone image prep (SRS DX-1, DX-8): accept JPEG/PNG/WebP ≤ 5 MB, resize the long edge to
-  512 px and re-encode as JPEG ≤ 150 KB. Drawing to a canvas also drops EXIF (location, device).
+  1024 px and re-encode as JPEG ≤ 350 KB (good enough for Gemini, still small on 3G). Drawing to a canvas also drops EXIF (location, device).
 */
 export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 export const ACCEPTED = ["image/jpeg", "image/png", "image/webp"];
@@ -8,6 +8,32 @@ export const ACCEPTED = ["image/jpeg", "image/png", "image/webp"];
 export type PreparedImage = { blob: Blob; url: string; width: number; height: number; bytes: number };
 
 export type ImageError = "type" | "size" | "decode";
+
+export const MAX_EDGE_PX = 1024;
+export const TARGET_BYTES = 350 * 1024;
+
+/** Draw any image source onto a canvas at ≤ MAX_EDGE_PX and encode it as JPEG ≤ TARGET_BYTES. */
+async function toJpeg(src: CanvasImageSource, width: number, height: number): Promise<PreparedImage | null> {
+  const scale = Math.min(1, MAX_EDGE_PX / Math.max(width, height));
+  const w = Math.max(1, Math.round(width * scale));
+  const h = Math.max(1, Math.round(height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(src, 0, 0, w, h);
+
+  let quality = 0.85;
+  let blob: Blob | null = null;
+  while (quality >= 0.4) {
+    blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", quality));
+    if (blob && blob.size <= TARGET_BYTES) break;
+    quality -= 0.1;
+  }
+  if (!blob) return null;
+  return { blob, url: URL.createObjectURL(blob), width: w, height: h, bytes: blob.size };
+}
 
 export async function prepareImage(file: File): Promise<PreparedImage | ImageError> {
   if (!ACCEPTED.includes(file.type)) return "type";
@@ -18,25 +44,44 @@ export async function prepareImage(file: File): Promise<PreparedImage | ImageErr
   } catch {
     return "decode";
   }
-  const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
-  const w = Math.round(bitmap.width * scale);
-  const h = Math.round(bitmap.height * scale);
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return "decode";
-  ctx.drawImage(bitmap, 0, 0, w, h);
+  const out = await toJpeg(bitmap, bitmap.width, bitmap.height);
+  bitmap.close();
+  return out ?? "decode";
+}
 
-  let quality = 0.85;
-  let blob: Blob | null = null;
-  while (quality >= 0.4) {
-    blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", quality));
-    if (blob && blob.size <= 150 * 1024) break;
-    quality -= 0.1;
+function loadImage(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("image load failed"));
+    img.src = url;
+  });
+}
+
+/**
+ * The sample photo as a JPEG (Gemini doesn't take SVG): /sample-leaf.jpg when it is deployed,
+ * otherwise SAMPLE_LEAF rendered to a canvas.
+ */
+export async function sampleLeafBlob(): Promise<PreparedImage | ImageError> {
+  try {
+    const res = await fetch("/sample-leaf.jpg", { cache: "force-cache" });
+    const type = res.headers.get("content-type") ?? "";
+    if (res.ok && type.startsWith("image/")) {
+      const file = new File([await res.blob()], "sample-leaf.jpg", { type: "image/jpeg" });
+      const prepared = await prepareImage(file);
+      if (typeof prepared !== "string") return prepared;
+    }
+  } catch {
+    /* fall back to the drawn leaf */
   }
-  if (!blob) return "decode";
-  return { blob, url: URL.createObjectURL(blob), width: w, height: h, bytes: blob.size };
+  try {
+    const img = await loadImage(SAMPLE_LEAF);
+    // The SVG has only a 4:3 viewBox (no intrinsic size), so draw it at a fixed 800×600.
+    const out = await toJpeg(img, 800, 600);
+    return out ?? "decode";
+  } catch {
+    return "decode";
+  }
 }
 
 /** A drawn sample leaf so the flow can be demoed on a laptop without a camera. */

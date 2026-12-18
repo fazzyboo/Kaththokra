@@ -1,17 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { CropGlyph } from "@/components/CropGlyph";
 import { Disclaimer } from "@/components/farmer/Shell";
 import { Button, LinkButton } from "@/components/ui/Button";
 import { Badge, EmptyState, Notice, Panel, Skeleton } from "@/components/ui/Display";
 import { Icon } from "@/components/ui/Icon";
 import { getDiagnosis } from "@/lib/api";
-import { HELPLINE, PRESCRIPTIONS, PRICE_RX, cropName, disease } from "@/lib/data";
+import type { DiagnosisView } from "@/lib/api";
+import { useConfig } from "@/lib/config";
+import { cropName, disease } from "@/lib/data";
 import { useT } from "@/lib/i18n";
-import { useSession } from "@/lib/session";
-import type { Diagnosis, Severity } from "@/lib/types";
+import type { Severity } from "@/lib/types";
 import { CandidateList, ConfidenceBar } from "./Confidence";
 
 const SEVERITY: Record<Severity, { bn: string; en: string; tone: "leaf" | "sun" | "alarm" }> = {
@@ -23,16 +24,36 @@ const SEVERITY: Record<Severity, { bn: string; en: string; tone: "leaf" | "sun" 
 /** Free part of the diagnosis (DX-3) + the gate to payment (DX-4, PAY-1). */
 export function DiagnosisResult({ id, base, payBase }: { id: string; base: string; payBase: string }) {
   const { t, tk, d: digits } = useT();
-  const { unlocked } = useSession();
-  const [dx, setDx] = useState<Diagnosis | null | undefined>(undefined);
+  const { priceRx, helpline } = useConfig();
+  const dealerMode = base.startsWith("/dealer");
+  const [dx, setDx] = useState<DiagnosisView | null | undefined>(undefined);
+  const [failed, setFailed] = useState(false);
+
+  const load = useCallback(async () => {
+    setFailed(false);
+    setDx(undefined);
+    try {
+      setDx(await getDiagnosis(id));
+    } catch {
+      setFailed(true);
+    }
+  }, [id]);
 
   useEffect(() => {
-    setDx(getDiagnosis(id) ?? null);
-  }, [id]);
+    void load();
+  }, [load]);
+
+  if (failed)
+    return (
+      <div className="space-y-4 pt-8 lg:mx-auto lg:max-w-2xl">
+        <Notice tone="alarm">{t("ফলাফল আনা যায়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।", "Couldn't load the result. Check your internet and try again.")}</Notice>
+        <RetryButton onClick={() => void load()} />
+      </div>
+    );
 
   if (dx === undefined)
     return (
-      <div className="space-y-4 pt-8">
+      <div className="space-y-4 pt-8 lg:mx-auto lg:max-w-2xl">
         <Skeleton className="h-8 w-2/3" />
         <Skeleton className="h-40 w-full" />
         <Skeleton className="h-24 w-full" />
@@ -55,7 +76,7 @@ export function DiagnosisResult({ id, base, payBase }: { id: string; base: strin
   /* ---------- Retake: blurry / not a leaf (DX-6) ---------- */
   if (dx.status === "RETAKE") {
     return (
-      <div className="pt-6">
+      <div className="pt-6 lg:mx-auto lg:max-w-2xl">
         <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-sun-50 text-sun">
           <Icon name="focus" size={32} />
         </div>
@@ -63,7 +84,9 @@ export function DiagnosisResult({ id, base, payBase }: { id: string; base: strin
         <p className="mt-2 text-ink-2">
           {dx.retakeReason === "not_leaf"
             ? t("ছবিতে পাতা খুঁজে পাইনি। শুধু আক্রান্ত পাতার ছবি দিন।", "We couldn't find a leaf. Photograph just the sick leaf.")
-            : t("ছবিটি ঝাপসা। ফোন স্থির রেখে আবার তুলুন।", "The photo is blurry. Hold the phone steady and try again.")}
+            : dx.retakeReason === "crop_mismatch"
+              ? t("এটি অন্য ফসলের মতো দেখাচ্ছে। সঠিক ফসল বেছে আবার চেষ্টা করুন।", "This looks like a different crop. Pick the right crop and try again.")
+              : t("ছবিটি ঝাপসা। ফোন স্থির রেখে আবার তুলুন।", "The photo is blurry. Hold the phone steady and try again.")}
         </p>
         <ul className="mt-6 space-y-3">
           {[
@@ -80,7 +103,7 @@ export function DiagnosisResult({ id, base, payBase }: { id: string; base: strin
         <Notice tone="neutral" className="mt-6" icon="wallet">
           {t("কোনো টাকা কাটা হয়নি।", "Nothing was charged.")}
         </Notice>
-        <LinkButton href={`${base}?crop=${dx.crop}`} size="lg" block icon="camera" className="mt-6">
+        <LinkButton href={dx.retakeReason === "crop_mismatch" ? base : `${base}?crop=${dx.crop}`} size="lg" block icon="camera" className="mt-6">
           {t("আবার ছবি তুলুন", "Take the photo again")}
         </LinkButton>
       </div>
@@ -90,7 +113,7 @@ export function DiagnosisResult({ id, base, payBase }: { id: string; base: strin
   /* ---------- Uncertain: never charged (DX-4, DX-5, BR R-2) ---------- */
   if (dx.status === "UNCERTAIN" || dx.status === "QUEUED_REVIEW") {
     return (
-      <div className="pt-6">
+      <div className="pt-6 lg:mx-auto lg:max-w-2xl">
         <Badge tone="sun" icon="alert">
           {t("নিশ্চিত নয়", "Not certain")}
         </Badge>
@@ -119,8 +142,8 @@ export function DiagnosisResult({ id, base, payBase }: { id: string; base: strin
             <LinkButton href={`${base}/${dx.id}/review`} variant="secondary" size="lg" block icon="user">
               {t("কৃষিবিদকে দেখান", "Ask an agronomist")}
             </LinkButton>
-            <LinkButton href={`tel:${HELPLINE}`} variant="ghost" block icon="phone">
-              {t(`${digits(HELPLINE)}-এ কল করুন`, `Call ${HELPLINE}`)}
+            <LinkButton href={`tel:${helpline}`} variant="ghost" block icon="phone">
+              {t(`${digits(helpline)}-এ কল করুন`, `Call ${helpline}`)}
             </LinkButton>
           </div>
         )}
@@ -136,7 +159,7 @@ export function DiagnosisResult({ id, base, payBase }: { id: string; base: strin
   /* ---------- Healthy ---------- */
   if (dis.healthy) {
     return (
-      <div className="pt-6">
+      <div className="pt-6 lg:mx-auto lg:max-w-2xl">
         <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-leaf-50 text-leaf-700">
           <Icon name="leaf" size={32} />
         </div>
@@ -164,8 +187,9 @@ export function DiagnosisResult({ id, base, payBase }: { id: string; base: strin
   }
 
   /* ---------- Confident ---------- */
-  const isUnlocked = unlocked.includes(dx.id) || dx.status === "UNLOCKED";
-  const rxRef = PRESCRIPTIONS.find((p) => p.diagnosisId === dx.id)?.ref;
+  const rxRef = dx.prescriptionRef;
+  const isUnlocked = Boolean(rxRef) || dx.status === "UNLOCKED";
+  const rxHref = rxRef ? (dealerMode ? `/dealer/share/${rxRef}` : `/prescriptions/${rxRef}`) : null;
   const sev = dx.severity ? SEVERITY[dx.severity] : undefined;
 
   const speak = () => {
@@ -179,7 +203,8 @@ export function DiagnosisResult({ id, base, payBase }: { id: string; base: strin
   };
 
   return (
-    <div className="pt-6">
+    <div className="pt-6 lg:grid lg:grid-cols-[minmax(0,1fr)_23rem] lg:items-start lg:gap-10">
+      <div>
       <div className="flex items-center gap-2">
         <span className="flex items-center gap-1.5 rounded-full bg-mist py-1 pl-1.5 pr-3 text-sm text-ink-2">
           <CropGlyph crop={dx.crop} size={20} />
@@ -219,12 +244,16 @@ export function DiagnosisResult({ id, base, payBase }: { id: string; base: strin
         </ul>
       </section>
 
+      </div>
+
+      <div className="lg:sticky lg:top-6">
       {/* Locked prescription: the paid tier (BR R-2) */}
-      <Panel className="mt-6 overflow-hidden">
+      <Panel className="mt-6 overflow-hidden lg:mt-0">
         <div className="relative px-4 pb-4 pt-4">
           <p className="flex items-center gap-2 font-semibold">
             <Icon name={isUnlocked ? "unlock" : "lock"} size={18} className="text-ink-2" />
             {t("চিকিৎসা ও ওষুধের মাত্রা", "Treatment and dose")}
+            <Badge tone="sun">{t("ডেমো তথ্য", "Demo data")}</Badge>
           </p>
           {isUnlocked ? (
             <p className="mt-2 text-ink-2">{t("এই প্রেসক্রিপশন আপনি কিনেছেন।", "You've already unlocked this prescription.")}</p>
@@ -237,14 +266,16 @@ export function DiagnosisResult({ id, base, payBase }: { id: string; base: strin
           )}
         </div>
         <div className="border-t border-line bg-mist/60 px-4 py-4">
-          {isUnlocked ? (
-            <LinkButton href={`/prescriptions/${rxRef ?? "PD-482193"}`} size="lg" block icon="file">
+          {isUnlocked && rxHref ? (
+            <LinkButton href={rxHref} size="lg" block icon="file">
               {t("প্রেসক্রিপশন দেখুন", "View prescription")}
             </LinkButton>
+          ) : isUnlocked ? (
+            <p className="text-center text-sm text-ink-3">{t("প্রেসক্রিপশন তৈরি হচ্ছে। একটু পরে আবার দেখুন।", "The prescription is being prepared. Check again shortly.")}</p>
           ) : (
             <>
               <LinkButton href={`${payBase}/${dx.id}`} size="lg" block icon="unlock">
-                {t(`চিকিৎসা দেখুন – ${tk(PRICE_RX)}`, `Unlock treatment – ${tk(PRICE_RX)}`)}
+                {t(`চিকিৎসা দেখুন – ${tk(priceRx)}`, `Unlock treatment – ${tk(priceRx)}`)}
               </LinkButton>
               <p className="mt-2 text-center text-sm text-ink-3">
                 {t("বাংলালিংক ব্যালেন্স থেকে, আপনার কোড দেওয়ার পরেই কাটা হবে", "From Banglalink balance, charged only after you enter your code")}
@@ -253,6 +284,19 @@ export function DiagnosisResult({ id, base, payBase }: { id: string; base: strin
           )}
         </div>
       </Panel>
+
+      {/* The chat is for signed-in farmers; dealers work in their own app. */}
+      {dealerMode ? null : (
+        <LinkButton
+          href={`/chat?q=${encodeURIComponent(t(`${dis.name.bn} রোগ থেকে ফসল বাঁচাতে কী কী যত্ন নেব?`, `How do I protect my crop from ${dis.name.en}?`))}`}
+          variant="secondary"
+          block
+          icon="sms"
+          className="mt-5"
+        >
+          {t("এআই সহকারীকে জিজ্ঞাসা করুন", "Ask the AI assistant")}
+        </LinkButton>
+      )}
 
       {dx.top3.length > 1 ? (
         <details className="group mt-5 rounded-2xl border border-line px-4 py-3">
@@ -277,6 +321,7 @@ export function DiagnosisResult({ id, base, payBase }: { id: string; base: strin
         <Link href={`${base}?crop=${dx.crop}`} className="text-sm text-leaf-700 underline underline-offset-2">
           {t("অন্য ছবি দিন", "Try another photo")}
         </Link>
+      </div>
       </div>
     </div>
   );

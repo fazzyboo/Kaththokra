@@ -1,19 +1,21 @@
 "use client";
 
 import { PageHeader } from "@/components/farmer/Shell";
-import { PRICE_RX, PRICE_SUB_MONTHLY } from "@/lib/data";
+
+import { useConfig } from "@/lib/config";
 import { useT } from "@/lib/i18n";
 
 export default function TermsPage() {
   const { t, tk } = useT();
+  const { priceRx, priceSubMonthly } = useConfig();
   const items = [
     t(
       "কাঠঠোকরার ফলাফল পরামর্শ, নিশ্চয়তা নয়। বড় সিদ্ধান্তের আগে উপসহকারী কৃষি কর্মকর্তার সাথে কথা বলুন।",
       "Kaththokra's results are advice, not a guarantee. Talk to your agriculture officer before big decisions.",
     ),
     t(
-      `রোগের নাম বিনামূল্যে। প্রেসক্রিপশন ${tk(PRICE_RX)}, সতর্কবার্তা ${tk(PRICE_SUB_MONTHLY)}/মাস। টাকা কাটার আগে মূল্য দেখানো হয় এবং যা দেখানো হয় ঠিক ততটাই কাটা হয়।`,
-      `Disease names are free. A prescription costs ${tk(PRICE_RX)}, alerts ${tk(PRICE_SUB_MONTHLY)}/month. The price is shown before any charge and exactly that amount is charged.`,
+      `রোগের নাম বিনামূল্যে। প্রেসক্রিপশন ${tk(priceRx)}, সতর্কবার্তা ${tk(priceSubMonthly)}/মাস। টাকা কাটার আগে মূল্য দেখানো হয় এবং যা দেখানো হয় ঠিক ততটাই কাটা হয়।`,
+      `Disease names are free. A prescription costs ${tk(priceRx)}, alerts ${tk(priceSubMonthly)}/month. The price is shown before any charge and exactly that amount is charged.`,
     ),
     t("অনিশ্চিত ফলাফলে কখনো টাকা কাটা হয় না।", "Uncertain results are never charged."),
     t(

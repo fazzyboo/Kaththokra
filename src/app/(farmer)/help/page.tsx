@@ -1,37 +1,40 @@
 "use client";
 
 import Link from "next/link";
+import { BetaBadge } from "@/components/BetaNote";
 import { PageHeader } from "@/components/farmer/Shell";
 import { LinkButton } from "@/components/ui/Button";
-import { Panel, SectionTitle } from "@/components/ui/Display";
+import { ListRow, Panel, SectionTitle } from "@/components/ui/Display";
 import { Icon } from "@/components/ui/Icon";
-import { FAQ, HELPLINE, USSD_CODE } from "@/lib/data";
+import { FAQ, SMS_KEYWORDS } from "@/lib/data";
+import { useConfig } from "@/lib/config";
 import { useT } from "@/lib/i18n";
 
 export default function HelpPage() {
   const { t, d } = useT();
+  const { ussdCode, helpline } = useConfig();
 
-  const keywords = [
-    { k: "PD ALERT DHAN 101", bn: "ধানের সতর্কবার্তা চালু (১০১ = উপজেলা কোড)", en: "Turn on rice alerts (101 = upazila code)" },
-    { k: "PD STOP", bn: "সতর্কবার্তা বন্ধ", en: "Turn off alerts" },
-    { k: "PD HELP", bn: "সাহায্যের তথ্য", en: "Help info" },
-    { k: "PD-482193", bn: "সেই প্রেসক্রিপশন আবার পাঠাও (ফ্রি)", en: "Re-send that prescription (free)" },
-  ];
+  const keywords = SMS_KEYWORDS;
 
   return (
     <div>
       <PageHeader title={t("সাহায্য", "Help")} />
+      <div className="lg:grid lg:grid-cols-2 lg:items-start lg:gap-10">
+      <div>
 
-      <a href={`tel:${HELPLINE}`} className="flex items-center gap-4 rounded-sheet bg-leaf-700 px-5 py-5 text-white hover:bg-leaf-800">
+      <a href={`tel:${helpline}`} className="flex items-center gap-4 rounded-sheet bg-leaf-700 px-5 py-5 text-white hover:bg-leaf-800">
         <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/15">
           <Icon name="phone" size={24} />
         </span>
         <span className="flex-1">
           <span className="block text-sm text-white/80">{t("কৃষি কল সেন্টার, বিনামূল্যে", "Krishi Call Centre, free")}</span>
-          <span className="block font-display text-3xl leading-tight">{d(HELPLINE)}</span>
+          <span className="block font-display text-3xl leading-tight">{d(helpline)}</span>
         </span>
         <Icon name="chevronRight" />
       </a>
+      <Panel className="mt-3 overflow-hidden">
+        <ListRow href="/call" icon="mic" title={t("এআই ভয়েস এজেন্ট", "AI voice agent")} subtitle={t("মুখে প্রশ্ন করুন, উত্তর শুনুন", "Ask out loud and hear the answer")} right={<BetaBadge />} />
+      </Panel>
 
       <section className="mt-8">
         <SectionTitle>{t("সাধারণ প্রশ্ন", "Common questions")}</SectionTitle>
@@ -48,14 +51,17 @@ export default function HelpPage() {
         </Panel>
       </section>
 
-      <section className="mt-8">
+      </div>
+
+      <div>
+      <section className="mt-8 lg:mt-0">
         <SectionTitle>{t("বাটন ফোনে কীভাবে", "On a button phone")}</SectionTitle>
         <ol className="space-y-3">
           {[
-            t(`${USSD_CODE} ডায়াল করুন`, `Dial ${USSD_CODE}`),
+            t(`${ussdCode} ডায়াল করুন`, `Dial ${ussdCode}`),
             t("ফসল, গাছের অংশ ও লক্ষণ বেছে নিন", "Pick the crop, plant part and sign"),
             t("রোগের নাম দেখুন, চাইলে ৳৫-এ প্রেসক্রিপশন নিন", "See the disease; get the prescription for ৳5 if you want"),
-            t("SMS-এ আসা ৬ অঙ্কের কোড দিন", "Enter the 6-digit code from the SMS"),
+            t("SMS-এ আসা ৫ অঙ্কের কোড দিন", "Enter the 5-digit code from the SMS"),
           ].map((s, i) => (
             <li key={s} className="flex items-start gap-3">
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-mist text-sm font-semibold text-ink-2">{d(String(i + 1))}</span>
@@ -79,6 +85,9 @@ export default function HelpPage() {
           ))}
         </Panel>
       </section>
+
+      </div>
+      </div>
 
       <p className="mt-8 text-sm text-ink-3">
         {t("রোগ চেনার জন্য দেখুন ", "To learn the signs, see the ")}

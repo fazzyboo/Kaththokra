@@ -6,7 +6,8 @@ export type KbStatus = "draft" | "review" | "approved" | "published" | "retired"
 
 export type Severity = "mild" | "moderate" | "severe";
 
-export type Disease = {
+/** Free disease info: safe to ship in the browser bundle (src/lib/data.ts). */
+export type DiseaseInfo = {
   code: string;
   crop: CropId;
   name: Tx;
@@ -15,18 +16,25 @@ export type Disease = {
   /** What a farmer sees on the leaf */
   symptoms: Tx[];
   cause: Tx;
-  /** Generic active ingredient only — never a brand (BR R-6) */
-  activeIngredient: Tx;
-  dose: Tx;
-  timing: Tx;
-  phiDays: number;
-  safety: Tx;
   care: Tx[];
   kbVersion: number;
   kbStatus: KbStatus;
   approvedBy?: string;
   approvedAt?: string;
 };
+
+/** Paid treatment fields: server KB and admin API only, never in client static data. */
+export type TreatmentFields = {
+  /** Generic active ingredient only — never a brand (BR R-6) */
+  activeIngredient: Tx;
+  dose: Tx;
+  timing: Tx;
+  phiDays: number;
+  safety: Tx;
+};
+
+/** Full KB entry as the server and the admin KB API use it. */
+export type Disease = DiseaseInfo & TreatmentFields;
 
 export type DiagnosisStatus = "CONFIDENT" | "UNCERTAIN" | "RETAKE" | "QUEUED_REVIEW" | "REVIEWED" | "UNLOCKED";
 

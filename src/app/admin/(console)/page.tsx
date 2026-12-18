@@ -1,22 +1,70 @@
 "use client";
 
 import Link from "next/link";
+import { LoadFailed, Loading, useLoad } from "@/components/admin/Load";
 import { AdminHeader, Card } from "@/components/admin/Shell";
 import { BarChart, HBars, Legend, LineChart } from "@/components/charts/Charts";
 import { LinkButton } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Display";
 import { Icon } from "@/components/ui/Icon";
-import { ALERTS, DAILY, REVIEW, REVENUE_SHARE, SUBSCRIBERS, dayLabel, kpis } from "@/lib/admin-data";
+import { canAccess } from "@/lib/admin-types";
+import type { AlertItem } from "@/lib/admin-types";
+import { getAdminAlerts, getAdminCounts, getAdminKpis } from "@/lib/api";
+import { useConfig } from "@/lib/config";
 import { disease, upazila } from "@/lib/data";
 import { useT } from "@/lib/i18n";
+import { useSession } from "@/lib/session";
 
 export default function AdminDashboard() {
   const { t, n, tk, pct, dm } = useT();
-  const k = kpis();
-  const labels = DAILY.confident.map((_, i) => dm(dayLabel(i)));
-  const revenue = DAILY.paid.map((p) => p * 5 + Math.round((SUBSCRIBERS.total * SUBSCRIBERS.priceMonthly) / 30));
-  const openReview = REVIEW.filter((r) => r.status === "open").length;
-  const suggested = ALERTS.find((a) => a.status === "suggested");
+  const { admin } = useSession();
+  const { priceRx } = useConfig();
+  const canAlerts = canAccess(admin?.role, "/admin/alerts");
+  const canReview = canAccess(admin?.role, "/admin/review");
+  const main = useLoad(() => getAdminKpis(14), []);
+  // Banners are extras: a failure (or a role without access) just hides them.
+  const extras = useLoad(async () => {
+    const [counts, alerts] = await Promise.all([
+      canReview ? getAdminCounts().catch(() => null) : Promise.resolve(null),
+      canAlerts ? getAdminAlerts().catch(() => [] as AlertItem[]) : Promise.resolve([] as AlertItem[]),
+    ]);
+    return { openReview: counts?.openReviews ?? 0, suggested: alerts.find((a) => a.status === "suggested") };
+  }, [canAlerts, canReview]);
+
+  const header = (
+    <AdminHeader
+      title={t("ড্যাশবোর্ড", "Dashboard")}
+      description={t("গত ১৪ দিন, সব চ্যানেল। সংখ্যাগুলো পেমেন্ট খাতার সাথে মেলে।", "Last 14 days, all channels. Figures reconcile with the payment ledger.")}
+      actions={
+        canAccess(admin?.role, "/admin/live-log") ? (
+          <LinkButton href="/admin/live-log" variant="secondary" size="sm" icon="activity">
+            {t("লাইভ লগ", "Live log")}
+          </LinkButton>
+        ) : undefined
+      }
+    />
+  );
+
+  if (main.error)
+    return (
+      <div>
+        {header}
+        <LoadFailed error={main.error} onRetry={() => void main.reload()} />
+      </div>
+    );
+  if (!main.data)
+    return (
+      <div>
+        {header}
+        <Loading rows={4} />
+      </div>
+    );
+
+  const { kpis: k, daily: DAILY, subscribers: SUBSCRIBERS, revenueShare: REVENUE_SHARE } = main.data;
+  const labels = main.data.labels.map((d) => dm(d));
+  const revenue = DAILY.paid.map((p) => p * priceRx + Math.round((SUBSCRIBERS.total * SUBSCRIBERS.priceMonthly) / 30));
+  const openReview = extras.data?.openReview ?? 0;
+  const suggested = extras.data?.suggested;
 
   const tiles = [
     { label: t("রোগ নির্ণয়", "Diagnoses"), value: n(k.diagnoses), sub: t(`নিশ্চিত ${pct(k.confidentShare)}`, `${pct(k.confidentShare)} confident`) },
@@ -29,15 +77,7 @@ export default function AdminDashboard() {
 
   return (
     <div>
-      <AdminHeader
-        title={t("ড্যাশবোর্ড", "Dashboard")}
-        description={t("গত ১৪ দিন, সব চ্যানেল। সংখ্যাগুলো পেমেন্ট খাতার সাথে মেলে।", "Last 14 days, all channels. Figures reconcile with the payment ledger.")}
-        actions={
-          <LinkButton href="/admin/live-log" variant="secondary" size="sm" icon="activity">
-            {t("লাইভ লগ", "Live log")}
-          </LinkButton>
-        }
-      />
+      {header}
 
       {(openReview > 0 || suggested) && (
         <div className="mb-6 grid gap-3 md:grid-cols-2">
@@ -128,9 +168,9 @@ export default function AdminDashboard() {
               color="var(--color-ink-2)"
               format={(v) => n(v)}
               rows={[
-                { label: t("ওয়েব অ্যাপ", "Web app"), value: k.channels.web, note: pct(k.channels.web / k.diagnoses) },
-                { label: "USSD", value: k.channels.ussd, note: pct(k.channels.ussd / k.diagnoses) },
-                { label: t("ডিলার", "Dealer"), value: k.channels.dealer, note: pct(k.channels.dealer / k.diagnoses) },
+                { label: t("ওয়েব অ্যাপ", "Web app"), value: k.channels.web, note: pct(k.diagnoses ? k.channels.web / k.diagnoses : 0) },
+                { label: "USSD", value: k.channels.ussd, note: pct(k.diagnoses ? k.channels.ussd / k.diagnoses : 0) },
+                { label: t("ডিলার", "Dealer"), value: k.channels.dealer, note: pct(k.diagnoses ? k.channels.dealer / k.diagnoses : 0) },
               ]}
             />
             <div className="mt-5 flex items-center gap-2 border-t border-line pt-4 text-sm">

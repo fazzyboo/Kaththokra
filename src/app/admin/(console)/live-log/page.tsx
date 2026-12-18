@@ -1,44 +1,76 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { LoadFailed, Loading } from "@/components/admin/Load";
 import { AdminHeader, Card, Table, Td, Th, statusTone } from "@/components/admin/Shell";
 import { Button } from "@/components/ui/Button";
-import { Badge } from "@/components/ui/Display";
+import { Badge, EmptyState } from "@/components/ui/Display";
 import { Segmented } from "@/components/ui/Form";
-import { LOG_TEMPLATES, seedLog } from "@/lib/admin-data";
-import type { LogEntry } from "@/lib/admin-data";
+import type { LogEntry, LogFilter } from "@/lib/admin-types";
+import { getLiveLog } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 
-type Filter = "all" | "caas" | "sms" | "ussd" | "sub";
+type Filter = LogFilter;
 
-const match = (f: Filter, api: string) =>
-  f === "all" ||
-  (f === "caas" && api.includes("caas")) ||
-  (f === "sms" && api.includes("sms")) ||
-  (f === "ussd" && api.includes("ussd")) ||
-  (f === "sub" && (api.includes("otp/") || api.includes("subscription")));
+const POLL_MS = 3000;
+const KEEP = 200;
 
 /** Every Applink request and callback, numbers masked (SRS ADM-2). */
 export default function LiveLogPage() {
   const { t, n } = useT();
-  const [rows, setRows] = useState<LogEntry[]>(() => seedLog());
+  /** undefined = first load */
+  const [rows, setRows] = useState<LogEntry[] | undefined>(undefined);
   const [paused, setPaused] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
-  const cursor = useRef(0);
+  const [error, setError] = useState<unknown>(null);
+  /** ids that arrived by polling (highlighted) */
+  const fresh = useRef(new Set<string>());
+
+  // First page for this filter (newest first, max 100).
+  const loadFirst = useCallback(async (f: Filter) => {
+    setRows(undefined);
+    setError(null);
+    fresh.current.clear();
+    try {
+      setRows(await getLiveLog(f));
+    } catch (e) {
+      setError(e);
+    }
+  }, []);
 
   useEffect(() => {
-    if (paused) return;
-    const id = window.setInterval(() => {
-      const tpl = LOG_TEMPLATES[cursor.current % LOG_TEMPLATES.length];
-      cursor.current += 1;
-      setRows((r) => [{ ...tpl, id: `live-${Date.now()}`, at: new Date().toISOString() }, ...r].slice(0, 60));
-    }, 2500);
-    return () => window.clearInterval(id);
-  }, [paused]);
+    void loadFirst(filter);
+  }, [filter, loadFirst]);
 
-  const visible = rows.filter((r) => match(filter, r.api));
-  const errors = rows.filter((r) => r.status.startsWith("E")).length;
+  // Poll every 3 s for rows newer than the newest one shown, while not paused.
+  useEffect(() => {
+    if (paused || rows === undefined) return;
+    let live = true;
+    const id = window.setInterval(async () => {
+      const after = rows[0]?.at;
+      try {
+        const next = await getLiveLog(filter, after);
+        if (!live || next.length === 0) return;
+        setError(null);
+        setRows((cur) => {
+          const have = new Set((cur ?? []).map((x) => x.id));
+          const add = next.filter((x) => !have.has(x.id));
+          add.forEach((x) => fresh.current.add(x.id));
+          return [...add, ...(cur ?? [])].slice(0, KEEP);
+        });
+      } catch (e) {
+        if (live) setError(e);
+      }
+    }, POLL_MS);
+    return () => {
+      live = false;
+      window.clearInterval(id);
+    };
+  }, [paused, rows, filter]);
+
+  const visible = rows ?? [];
+  const errors = visible.filter((r) => r.status.startsWith("E")).length;
 
   return (
     <div>
@@ -70,9 +102,15 @@ export default function LiveLogPage() {
         />
         <p className="flex items-center gap-2 text-sm text-ink-3">
           {!paused ? <span className="live-dot h-2 w-2 rounded-full bg-leaf-500" /> : null}
-          {t(`${n(rows.length)}টি ইভেন্ট, ${n(errors)}টি ত্রুটি`, `${rows.length} events, ${errors} errors`)}
+          {t(`${n(visible.length)}টি ইভেন্ট, ${n(errors)}টি ত্রুটি`, `${visible.length} events, ${errors} errors`)}
         </p>
       </div>
+      {error ? <LoadFailed className="mb-4 space-y-3" error={error} onRetry={() => void loadFirst(filter)} /> : null}
+      {rows === undefined && !error ? (
+        <Loading rows={5} />
+      ) : rows && rows.length === 0 ? (
+        <EmptyState icon="activity" title={t("এখনো কোনো ইভেন্ট নেই", "No events yet")} />
+      ) : rows ? (
       <Card>
         <Table>
           <thead>
@@ -88,7 +126,7 @@ export default function LiveLogPage() {
           </thead>
           <tbody>
             {visible.map((r) => (
-              <tr key={r.id} className={cn(r.id.startsWith("live") && "row-new")}>
+              <tr key={r.id} className={cn(fresh.current.has(r.id) && "row-new")}>
                 <Td className="whitespace-nowrap tabular-nums text-ink-2">{new Date(r.at).toLocaleTimeString("en-GB")}</Td>
                 <Td>
                   <span className={cn("text-xs font-medium", r.dir === "out" ? "text-ink-2" : "text-leaf-700")}>{r.dir === "out" ? "→ Applink" : "← Applink"}</span>
@@ -105,6 +143,7 @@ export default function LiveLogPage() {
           </tbody>
         </Table>
       </Card>
+      ) : null}
     </div>
   );
 }

@@ -109,3 +109,10 @@
   .no-print { display: none !important; }
   body { background: white; }
 }
+
+/* Server-rendered bilingual text (landing page): both languages are in the HTML and
+   <html lang> (set by LangProvider) picks which one shows. */
+html[lang="en"] .l-bn,
+html:not([lang="en"]) .l-en {
+  display: none;
+}

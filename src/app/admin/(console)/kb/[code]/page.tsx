@@ -2,20 +2,24 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { LoadFailed, Loading, useErrorText, useLoad } from "@/components/admin/Load";
 import { AdminHeader, Card, statusTone } from "@/components/admin/Shell";
 import { useParamId } from "@/components/diagnosis/DiagnosisResult";
 import { Button } from "@/components/ui/Button";
 import { Badge, EmptyState, Notice } from "@/components/ui/Display";
 import { Field, TextArea, TextInput } from "@/components/ui/Form";
 import { Icon } from "@/components/ui/Icon";
-import { sleep } from "@/lib/api";
-import { KB_LABEL, KB_STATUS_ORDER } from "@/lib/admin-data";
+import { KB_LABEL, KB_STATUS_ORDER } from "@/lib/admin-types";
+import type { KbDetail, KbPatch } from "@/lib/admin-types";
+import { getKb, saveKbDraft, transitionKb } from "@/lib/api";
+import { useConfig } from "@/lib/config";
 import { cn } from "@/lib/cn";
-import { DISEASES, cropName } from "@/lib/data";
+import { cropName } from "@/lib/data";
 import { useT } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
-import type { KbStatus } from "@/lib/types";
+import type { Disease, KbStatus } from "@/lib/types";
+import type { Tx } from "@/lib/i18n";
 
 const BRANDISH = /[®™]|\b(ltd|limited|company|corp)\b/i;
 
@@ -24,20 +28,42 @@ export default function KbEditorPage() {
   const code = useParamId(params?.code);
   const { t, n } = useT();
   const { admin } = useSession();
-  const base = DISEASES.find((d) => d.code === code);
+  const { priceRx } = useConfig();
+  const errText = useErrorText();
+  const res = useLoad(() => getKb(code), [code]);
+  const detail = res.data;
+  /** The version being worked on: the draft when there is one, else the live version. */
+  const base: Disease | undefined = detail ? (detail.draft ?? detail.published) : undefined;
+  const status: KbStatus = base?.kbStatus ?? "draft";
+  const version = base?.kbVersion ?? 1;
 
-  const [status, setStatus] = useState<KbStatus>(base?.kbStatus ?? "draft");
-  const [version, setVersion] = useState(base?.kbVersion ?? 1);
-  const [nameBn, setNameBn] = useState(base?.name.bn ?? "");
-  const [nameEn, setNameEn] = useState(base?.name.en ?? "");
-  const [banglish, setBanglish] = useState(base?.banglish ?? "");
-  const [symptoms, setSymptoms] = useState(base?.symptoms.map((s) => s.bn).join("\n") ?? "");
-  const [ai, setAi] = useState(base?.activeIngredient.en ?? "");
-  const [dose, setDose] = useState(base?.dose.en ?? "");
-  const [timing, setTiming] = useState(base?.timing.en ?? "");
-  const [phi, setPhi] = useState(String(base?.phiDays ?? 0));
+  const [nameBn, setNameBn] = useState("");
+  const [nameEn, setNameEn] = useState("");
+  const [banglish, setBanglish] = useState("");
+  const [symptoms, setSymptoms] = useState("");
+  const [ai, setAi] = useState("");
+  const [dose, setDose] = useState("");
+  const [timing, setTiming] = useState("");
+  const [phi, setPhi] = useState("0");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Fill the form from the server copy (on load and after every save / transition).
+  useEffect(() => {
+    if (!base) return;
+    setNameBn(base.name.bn);
+    setNameEn(base.name.en);
+    setBanglish(base.banglish);
+    setSymptoms(base.symptoms.map((x) => x.bn).join("\n"));
+    setAi(base.activeIngredient.en);
+    setDose(base.dose.en);
+    setTiming(base.timing.en);
+    setPhi(String(base.phiDays));
+  }, [base]);
+
+  if (res.error) return <LoadFailed error={res.error} onRetry={() => void res.reload()} />;
+  if (res.loading) return <Loading rows={4} />;
 
   if (!base)
     return (
@@ -52,19 +78,59 @@ export default function KbEditorPage() {
       />
     );
 
-  const sms = `${banglish} (${cropName(base.crop).en}). Osudh: ${ai}. Matra: ${dose}. ${timing}. Fosol tolar ${phi} din age sesh spray. Mask-glove porun. Label porun. Ref PD-XXXXXX. Tk5 paid.`;
+  const sms = `${banglish} (${cropName(base.crop).en}). Osudh: ${ai}. Matra: ${dose}. ${timing}. Fosol tolar ${phi} din age sesh spray. Mask-glove porun. Label porun. Ref PD-XXXXXX. Tk${priceRx} paid.`;
   const segs = Math.ceil(sms.length / 153);
   const brandWarning = BRANDISH.test(ai);
   const isAgronomist = admin?.role === "agronomist" || admin?.role === "admin";
+  const editable = !!detail?.draft && status === "draft";
 
-  const transition = async (to: KbStatus, msg: string) => {
-    setBusy(true);
-    await sleep(600);
-    setBusy(false);
-    if (to === "draft") setVersion((v) => v + 1);
-    setStatus(to);
-    setSaved(msg);
+  /** Changed fields only. The form edits the English text of the paid fields; Bangla is kept. */
+  const patch = (): KbPatch => {
+    const p: KbPatch = {};
+    const same = (a: Tx, b: Tx) => a.bn === b.bn && a.en === b.en;
+    const name = { bn: nameBn.trim(), en: nameEn.trim() };
+    if (!same(name, base.name)) p.name = name;
+    if (banglish.trim() !== base.banglish) p.banglish = banglish.trim();
+    const lines = symptoms.split("\n").map((x) => x.trim()).filter(Boolean);
+    const sym = lines.map((bn, i) => ({ bn, en: base.symptoms[i]?.bn === bn ? base.symptoms[i].en : (base.symptoms[i]?.en ?? bn) }));
+    if (sym.length !== base.symptoms.length || sym.some((x, i) => !same(x, base.symptoms[i]))) p.symptoms = sym;
+    const tx = (en: string, old: Tx): Tx => ({ bn: old.bn, en: en.trim() });
+    if (ai.trim() !== base.activeIngredient.en) p.activeIngredient = tx(ai, base.activeIngredient);
+    if (dose.trim() !== base.dose.en) p.dose = tx(dose, base.dose);
+    if (timing.trim() !== base.timing.en) p.timing = tx(timing, base.timing);
+    if (Number(phi) !== base.phiDays) p.phiDays = Number(phi);
+    return p;
   };
+
+  const run = async (fn: () => Promise<KbDetail>, msg: string) => {
+    setBusy(true);
+    setError(null);
+    setSaved(null);
+    try {
+      res.setData(await fn());
+      setSaved(msg);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveDraft = () =>
+    run(async () => {
+      const p = patch();
+      return Object.keys(p).length ? saveKbDraft(code, p) : (detail as KbDetail);
+    }, t("খসড়া সংরক্ষিত।", "Draft saved."));
+
+  const transition = (to: Exclude<KbStatus, "retired">, msg: string) =>
+    run(async () => {
+      // Submitting for review saves pending edits first.
+      if (to === "review") {
+        const p = patch();
+        if (Object.keys(p).length) await saveKbDraft(code, p);
+      }
+      return transitionKb(code, to);
+    }, msg);
 
   const step = KB_STATUS_ORDER.indexOf(status);
 
@@ -99,10 +165,15 @@ export default function KbEditorPage() {
           {saved}
         </Notice>
       ) : null}
+      {error ? (
+        <Notice tone="alarm" className="mb-5">
+          {error}
+        </Notice>
+      ) : null}
 
       <div className="grid gap-6 xl:grid-cols-[1.3fr_1fr]">
         <Card title={t("বিষয়বস্তু", "Content")}>
-          <fieldset disabled={status !== "draft"} className="grid gap-4 px-5 pb-5 pt-3 disabled:opacity-80 sm:grid-cols-2">
+          <fieldset disabled={!editable || busy} className="grid gap-4 px-5 pb-5 pt-3 disabled:opacity-80 sm:grid-cols-2">
             <Field label={t("নাম (বাংলা)", "Name (Bangla)")} htmlFor="nbn">
               <TextInput id="nbn" size="sm" value={nameBn} onChange={(e) => setNameBn(e.target.value)} />
             </Field>
@@ -148,35 +219,43 @@ export default function KbEditorPage() {
 
           <Card title={t("কাজ", "Workflow")}>
             <div className="space-y-3 px-5 pb-5 pt-3">
-              {status === "draft" ? (
-                <Button block icon="send" loading={busy} disabled={brandWarning || segs > 3} onClick={() => transition("review", t("রিভিউর জন্য পাঠানো হয়েছে।", "Sent for review."))}>
-                  {t("রিভিউতে পাঠান", "Submit for review")}
-                </Button>
+              {editable ? (
+                <>
+                  <Button block icon="send" loading={busy} disabled={brandWarning || segs > 3} onClick={() => transition("review", t("রিভিউর জন্য পাঠানো হয়েছে।", "Sent for review."))}>
+                    {t("রিভিউতে পাঠান", "Submit for review")}
+                  </Button>
+                  <Button block variant="secondary" icon="check" disabled={busy || brandWarning} onClick={saveDraft}>
+                    {t("খসড়া সংরক্ষণ", "Save draft")}
+                  </Button>
+                </>
               ) : null}
               {status === "review" ? (
                 <>
                   <Button block icon="check" loading={busy} disabled={!isAgronomist} onClick={() => transition("approved", t("অনুমোদিত। প্রকাশের জন্য তৈরি।", "Approved. Ready to publish."))}>
                     {t("কৃষিবিদ হিসেবে অনুমোদন", "Approve as agronomist")}
                   </Button>
-                  <Button block variant="secondary" onClick={() => transition("draft", t("খসড়ায় ফেরত গেছে।", "Sent back to draft."))}>
+                  <Button block variant="secondary" disabled={busy} onClick={() => transition("draft", t("খসড়ায় ফেরত গেছে।", "Sent back to draft."))}>
                     {t("পরিবর্তন চান", "Request changes")}
                   </Button>
                 </>
               ) : null}
               {status === "approved" ? (
-                <Button block icon="upload" loading={busy} onClick={() => transition("published", t(`v${version} প্রকাশিত। নতুন প্রেসক্রিপশন এই সংস্করণ ব্যবহার করবে।`, `v${version} published. New prescriptions use this version.`))}>
+                <Button block icon="upload" loading={busy} disabled={!isAgronomist} onClick={() => transition("published", t(`v${version} প্রকাশিত। নতুন প্রেসক্রিপশন এই সংস্করণ ব্যবহার করবে।`, `v${version} published. New prescriptions use this version.`))}>
                   {t("প্রকাশ করুন", "Publish")}
                 </Button>
               ) : null}
-              {status === "published" ? (
+              {status === "published" && !detail?.draft ? (
                 <Button block variant="secondary" icon="edit" loading={busy} onClick={() => transition("draft", t(`নতুন খসড়া v${version + 1} তৈরি হয়েছে।`, `New draft v${version + 1} created.`))}>
                   {t("নতুন সংস্করণ লিখুন", "Start a new version")}
                 </Button>
               ) : null}
+              {!isAgronomist && (status === "review" || status === "approved") ? (
+                <p className="text-xs text-ink-3">{t("অনুমোদন ও প্রকাশ শুধু কৃষিবিদ বা অ্যাডমিন করতে পারেন।", "Only an agronomist or admin can approve and publish.")}</p>
+              ) : null}
               <p className="text-xs text-ink-3">
-                {base.approvedBy
-                  ? t(`শেষ অনুমোদন: ${base.approvedBy}, ${base.approvedAt}`, `Last approved by ${base.approvedBy} on ${base.approvedAt}`)
-                  : t("এখনো অনুমোদিত হয়নি", "Not approved yet")}
+                {detail?.published.approvedBy
+                  ? t(`শেষ অনুমোদন: ${detail.published.approvedBy}, ${detail.published.approvedAt}`, `Last approved by ${detail.published.approvedBy} on ${detail.published.approvedAt}`)
+                  : t("ডেমো তথ্য: কোনো কৃষিবিদ এখনো অনুমোদন করেননি", "Demo data: no agronomist has approved this yet")}
               </p>
             </div>
           </Card>

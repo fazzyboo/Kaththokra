@@ -2,20 +2,24 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode, TdHTMLAttributes, ThHTMLAttributes } from "react";
 import { Mark } from "@/components/Brand";
 import { DemoPanel } from "@/components/DemoPanel";
+import { SessionNotice } from "@/components/SessionNotice";
 import { LangToggle } from "@/components/farmer/Shell";
 import { Icon } from "@/components/ui/Icon";
 import type { IconName } from "@/components/ui/Icon";
+import { EmptyState } from "@/components/ui/Display";
 import type { Tone } from "@/components/ui/Display";
-import { REVIEW } from "@/lib/admin-data";
+import { canAccess } from "@/lib/admin-types";
+import type { AdminRole } from "@/lib/admin-types";
+import { getAdminCounts } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
 
-type NavItem = { href: string; icon: IconName; bn: string; en: string; count?: number };
+type NavItem = { href: string; icon: IconName; bn: string; en: string; badge?: "openReviews" };
 
 const GROUPS: { bn: string; en: string; items: NavItem[] }[] = [
   {
@@ -30,8 +34,9 @@ const GROUPS: { bn: string; en: string; items: NavItem[] }[] = [
     bn: "কাজ",
     en: "Operations",
     items: [
-      { href: "/admin/review", icon: "eye", bn: "রিভিউ সারি", en: "Review queue", count: REVIEW.filter((r) => r.status === "open").length },
+      { href: "/admin/review", icon: "eye", bn: "রিভিউ সারি", en: "Review queue", badge: "openReviews" },
       { href: "/admin/payments", icon: "wallet", bn: "পেমেন্ট খাতা", en: "Payments" },
+      { href: "/admin/packages", icon: "store", bn: "প্যাকেজ", en: "Packages" },
       { href: "/admin/alerts", icon: "bell", bn: "সতর্কবার্তা", en: "Alerts" },
       { href: "/admin/heatmap", icon: "map", bn: "রোগের মানচিত্র", en: "Outbreak map" },
     ],
@@ -41,6 +46,7 @@ const GROUPS: { bn: string; en: string; items: NavItem[] }[] = [
     en: "Knowledge",
     items: [
       { href: "/admin/kb", icon: "book", bn: "জ্ঞানভান্ডার", en: "Knowledge base" },
+      { href: "/admin/kb/sources", icon: "upload", bn: "এআই-এর তথ্যসূত্র", en: "AI knowledge sources" },
       { href: "/admin/model", icon: "cpu", bn: "এআই মডেল", en: "AI model" },
     ],
   },
@@ -57,19 +63,54 @@ const GROUPS: { bn: string; en: string; items: NavItem[] }[] = [
 ];
 
 const ALL = GROUPS.flatMap((g) => g.items);
-const isActive = (pathname: string, href: string) => (href === "/admin" ? pathname === "/admin" : pathname.startsWith(href));
+
+export const ROLE_LABEL: Record<AdminRole, { bn: string; en: string }> = {
+  admin: { bn: "অ্যাডমিন", en: "Admin" },
+  agronomist: { bn: "কৃষিবিদ", en: "Agronomist" },
+  analyst: { bn: "বিশ্লেষক", en: "Analyst" },
+  dealer_manager: { bn: "ডিলার ব্যবস্থাপক", en: "Dealer manager" },
+};
+const matches = (pathname: string, href: string) => (href === "/admin" ? pathname === "/admin" : pathname.startsWith(href));
+/** The longest match wins, so /admin/kb/sources doesn't also light up /admin/kb. */
+const isActive = (pathname: string, href: string) =>
+  matches(pathname, href) && !ALL.some((it) => it.href.length > href.length && it.href.startsWith(href) && matches(pathname, it.href));
 
 export function AdminShell({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? "/admin";
   const router = useRouter();
   const { t } = useT();
-  const { ready, admin, setAdmin } = useSession();
+  const { ready, admin, signOut, loadError } = useSession();
+  const [counts, setCounts] = useState<{ openReviews: number } | null>(null);
 
   useEffect(() => {
-    if (ready && !admin) router.replace("/admin/login");
-  }, [ready, admin, router]);
+    // A failed load is not "signed out": stay and show the retry notice instead.
+    if (ready && !admin && !loadError) router.replace("/admin/login");
+  }, [ready, admin, loadError, router]);
 
+  // Sidebar badge; refreshed on every page change. A failure just hides the badge.
+  useEffect(() => {
+    if (!admin) return;
+    let live = true;
+    getAdminCounts()
+      .then((c) => live && setCounts(c))
+      .catch(() => live && setCounts(null));
+    return () => {
+      live = false;
+    };
+  }, [admin, pathname]);
+
+  if (ready && !admin && loadError)
+    return (
+      <main className="mx-auto max-w-md px-4 py-16">
+        <SessionNotice className="space-y-3" />
+      </main>
+    );
   if (!ready || !admin) return null;
+
+  const role = admin.role;
+  const groups = GROUPS.map((g) => ({ ...g, items: g.items.filter((it) => canAccess(role, it.href)) })).filter((g) => g.items.length > 0);
+  const visible = ALL.filter((it) => canAccess(role, it.href));
+  const allowed = canAccess(role, pathname);
 
   return (
     <div className="min-h-dvh bg-mist/60 lg:grid lg:grid-cols-[15.5rem_1fr]">
@@ -82,7 +123,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
           </span>
         </Link>
         <nav className="flex-1 space-y-5 overflow-y-auto px-3 pb-4" aria-label={t("অ্যাডমিন মেনু", "Admin menu")}>
-          {GROUPS.map((g) => (
+          {groups.map((g) => (
             <div key={g.en}>
               <p className="px-2 pb-1.5 text-xs text-ink-3">{t(g.bn, g.en)}</p>
               <ul className="space-y-0.5">
@@ -100,7 +141,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
                       >
                         <Icon name={it.icon} size={17} />
                         <span className="flex-1">{t(it.bn, it.en)}</span>
-                        {it.count ? <span className="rounded-full bg-crest px-1.5 text-[0.7rem] font-semibold leading-5 text-white">{it.count}</span> : null}
+                        {it.badge && counts?.[it.badge] ? <span className="rounded-full bg-crest px-1.5 text-[0.7rem] font-semibold leading-5 text-white">{counts[it.badge]}</span> : null}
                       </Link>
                     </li>
                   );
@@ -112,10 +153,10 @@ export function AdminShell({ children }: { children: ReactNode }) {
         <div className="border-t border-line px-4 py-3">
           <p className="truncate text-sm font-medium">{admin.name}</p>
           <div className="flex items-center justify-between">
-            <span className="text-xs text-ink-3">{admin.role}</span>
+            <span className="text-xs text-ink-3">{t(ROLE_LABEL[role] ?? { bn: role, en: role })}</span>
             <button
-              onClick={() => {
-                setAdmin(null);
+              onClick={async () => {
+                await signOut("admin").catch(() => undefined);
                 router.replace("/admin/login");
               }}
               className="flex items-center gap-1 text-xs text-ink-3 hover:text-ink"
@@ -147,7 +188,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
             </div>
           </div>
           <nav className="flex gap-1 overflow-x-auto px-3 pb-2 lg:hidden" aria-label={t("অ্যাডমিন মেনু", "Admin menu")}>
-            {ALL.map((it) => (
+            {visible.map((it) => (
               <Link
                 key={it.href}
                 href={it.href}
@@ -162,7 +203,17 @@ export function AdminShell({ children }: { children: ReactNode }) {
             ))}
           </nav>
         </header>
-        <main className="px-4 py-6 lg:px-8 lg:py-8">{children}</main>
+        <main className="px-4 py-6 lg:px-8 lg:py-8">
+          {allowed ? (
+            children
+          ) : (
+            <EmptyState
+              icon="shield"
+              title={t("এই পাতা আপনার ভূমিকার জন্য নয়", "This page isn't available for your role")}
+              body={t("অ্যাডমিনকে ভূমিকা বদলাতে বলুন।", "Ask an admin to change your role.")}
+            />
+          )}
+        </main>
       </div>
     </div>
   );
@@ -208,18 +259,6 @@ export function Th({ className, ...rest }: ThHTMLAttributes<HTMLTableCellElement
 
 export function Td({ className, ...rest }: TdHTMLAttributes<HTMLTableCellElement>) {
   return <td className={cn("border-b border-line px-4 py-3 align-middle text-ink", className)} {...rest} />;
-}
-
-/** CSV export helper (SRS ADM-7). */
-export function downloadCsv(filename: string, rows: (string | number)[][]) {
-  const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
-  const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 export function statusTone(s: string): Tone {

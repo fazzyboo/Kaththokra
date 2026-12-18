@@ -1,18 +1,19 @@
 "use client";
 
 import { Fragment, useState } from "react";
-import { AdminHeader, Card, Table, Td, Th, downloadCsv, statusTone } from "@/components/admin/Shell";
+import { LoadFailed, Loading, useErrorText, useLoad } from "@/components/admin/Load";
+import { AdminHeader, Card, Table, Td, Th, statusTone } from "@/components/admin/Shell";
 import { Button } from "@/components/ui/Button";
-import { Badge, Notice } from "@/components/ui/Display";
+import { Badge, EmptyState, Notice } from "@/components/ui/Display";
 import { Segmented } from "@/components/ui/Form";
 import { Icon } from "@/components/ui/Icon";
-import { LEDGER } from "@/lib/admin-data";
-import type { LedgerRow } from "@/lib/admin-data";
+import type { LedgerRow, PaymentsFilter } from "@/lib/admin-types";
+import { PAYMENTS_CSV_URL, failPayment, getAdminPayments, refundPayment } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import type { PaymentStatus } from "@/lib/types";
 
-type Filter = "all" | "attention" | "settled" | "failed";
+type Filter = PaymentsFilter;
 
 const SETTLED: PaymentStatus[] = ["PAID", "FULFILLED", "DELIVERED"];
 const FLOW: PaymentStatus[] = ["CREATED", "OTP_SENT", "VERIFYING", "PAID", "FULFILLED", "DELIVERED"];
@@ -20,21 +21,37 @@ const FLOW: PaymentStatus[] = ["CREATED", "OTP_SENT", "VERIFYING", "PAID", "FULF
 /** Payment ledger with reconciliation and manual refunds (PAY-10, BR R-10, ADM-7). */
 export default function PaymentsPage() {
   const { t, tk, n } = useT();
-  const [rows, setRows] = useState<LedgerRow[]>(LEDGER);
+  const errText = useErrorText();
   const [filter, setFilter] = useState<Filter>("all");
   const [open, setOpen] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  // The table uses the server filter; the summary tiles always count the whole ledger.
+  const all = useLoad(() => getAdminPayments("all"), []);
+  const filtered = useLoad(() => (filter === "all" ? Promise.resolve(null) : getAdminPayments(filter)), [filter]);
+  const rows: LedgerRow[] = all.data ?? [];
+  const list: LedgerRow[] | undefined = filter === "all" ? all.data : (filtered.data ?? undefined);
+  const listError = filter === "all" ? all.error : filtered.error;
 
   const attention = (r: LedgerRow) => r.status === "DISPUTED" || r.status === "VERIFYING";
-  const list = rows.filter((r) =>
-    filter === "all" ? true : filter === "attention" ? attention(r) : filter === "settled" ? SETTLED.includes(r.status) : ["FAILED", "EXPIRED"].includes(r.status),
-  );
   const settledTotal = rows.filter((r) => SETTLED.includes(r.status)).reduce((a, r) => a + r.amount, 0);
 
-  const update = (id: string, status: PaymentStatus, msg: string) => {
-    setRows((rs) => rs.map((r) => (r.id === id ? { ...r, status } : r)));
-    setToast(msg);
-    window.setTimeout(() => setToast(null), 3500);
+  const act = async (r: LedgerRow, kind: "refund" | "fail", msg: string) => {
+    setBusy(r.id);
+    setActionError(null);
+    try {
+      const next = kind === "refund" ? await refundPayment(r.id) : await failPayment(r.id);
+      const patch = (xs: LedgerRow[] | null | undefined) => xs?.map((x) => (x.id === next.id ? next : x)) ?? xs;
+      all.setData((xs) => patch(xs) ?? undefined);
+      filtered.setData((xs) => patch(xs) ?? xs);
+      setToast(msg);
+      window.setTimeout(() => setToast(null), 3500);
+    } catch (e) {
+      setActionError(errText(e));
+    } finally {
+      setBusy(null);
+    }
   };
 
   return (
@@ -46,17 +63,7 @@ export default function PaymentsPage() {
           "Only a charging notification (S1000) marks a payment PAID. The ledger is append-only.",
         )}
         actions={
-          <Button
-            size="sm"
-            variant="secondary"
-            icon="download"
-            onClick={() =>
-              downloadCsv("kaththokra-payments.csv", [
-                ["id", "externalTrxId", "correlator", "msisdn", "amount", "status", "channel", "dealer", "createdAt", "ref"],
-                ...rows.map((r) => [r.id, r.externalTrxId, r.correlator, r.msisdn, r.amount, r.status, r.channel, r.dealer ?? "", r.createdAt, r.ref ?? ""]),
-              ])
-            }
-          >
+          <Button size="sm" variant="secondary" icon="download" onClick={() => window.location.assign(PAYMENTS_CSV_URL)}>
             CSV
           </Button>
         }
@@ -81,6 +88,11 @@ export default function PaymentsPage() {
           {toast}
         </Notice>
       ) : null}
+      {actionError ? (
+        <Notice tone="alarm" className="mb-4">
+          {actionError}
+        </Notice>
+      ) : null}
 
       <div className="mb-4">
         <Segmented<Filter>
@@ -97,6 +109,13 @@ export default function PaymentsPage() {
         />
       </div>
 
+      {listError ? (
+        <LoadFailed error={listError} onRetry={() => void (filter === "all" ? all.reload() : filtered.reload())} />
+      ) : !list ? (
+        <Loading rows={5} />
+      ) : list.length === 0 ? (
+        <EmptyState icon="wallet" title={t("কিছু নেই", "Nothing here")} />
+      ) : (
       <Card>
         <Table>
           <thead>
@@ -158,11 +177,11 @@ export default function PaymentsPage() {
                             </ol>
                             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
                               <dt className="text-ink-3">externalTrxId</dt>
-                              <dd className="font-mono">{r.externalTrxId}…</dd>
+                              <dd className="font-mono">{r.externalTrxId}</dd>
                               <dt className="text-ink-3">requestCorrelator</dt>
                               <dd className="font-mono">{r.correlator}</dd>
                               <dt className="text-ink-3">{t("শেষ কোড", "Last code")}</dt>
-                              <dd className="font-mono">{r.code}</dd>
+                              <dd className="font-mono">{r.code ?? "—"}</dd>
                             </dl>
                           </div>
                           <div className="flex gap-2">
@@ -171,7 +190,8 @@ export default function PaymentsPage() {
                                 size="sm"
                                 variant="dark"
                                 icon="refresh"
-                                onClick={() => update(r.id, "REFUNDED_MANUAL", t(`${r.correlator} ফেরত অনুমোদিত, অডিট লগে রেকর্ড হয়েছে।`, `Refund for ${r.correlator} approved and logged.`))}
+                                loading={busy === r.id}
+                                onClick={() => act(r, "refund", t(`${r.correlator} ফেরত অনুমোদিত, অডিট লগে রেকর্ড হয়েছে।`, `Refund for ${r.correlator} approved and logged.`))}
                               >
                                 {t("ফেরত অনুমোদন", "Approve refund")}
                               </Button>
@@ -181,7 +201,8 @@ export default function PaymentsPage() {
                                 size="sm"
                                 variant="secondary"
                                 icon="search"
-                                onClick={() => update(r.id, "FAILED", t(`${r.correlator}: কোনো নোটিফিকেশন নেই, FAILED করা হয়েছে।`, `${r.correlator}: no notification found, marked FAILED.`))}
+                                loading={busy === r.id}
+                                onClick={() => act(r, "fail", t(`${r.correlator}: কোনো নোটিফিকেশন নেই, FAILED করা হয়েছে।`, `${r.correlator}: no notification found, marked FAILED.`))}
                               >
                                 {t("মিলিয়ে দেখুন", "Reconcile")}
                               </Button>
@@ -197,6 +218,7 @@ export default function PaymentsPage() {
           </tbody>
         </Table>
       </Card>
+      )}
       <p className="mt-3 text-xs text-ink-3">
         {t("১০ মিনিটের বেশি VERIFYING থাকলে পেমেন্ট মিলিয়ে দেখার সারিতে যায়। ডেবিট কখনো স্বয়ংক্রিয়ভাবে আবার চালানো হয় না।", "Payments stuck in VERIFYING for 10 minutes go to reconciliation. A debit is never retried automatically.")}
       </p>

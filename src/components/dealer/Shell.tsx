@@ -6,46 +6,73 @@ import { useEffect } from "react";
 import type { ReactNode } from "react";
 import { Wordmark } from "@/components/Brand";
 import { DemoPanel } from "@/components/DemoPanel";
+import { SessionNotice } from "@/components/SessionNotice";
+import { ShellMain, SideNav } from "@/components/SideNav";
+import type { NavItem } from "@/components/SideNav";
 import { LangToggle } from "@/components/farmer/Shell";
+import { PendingDealer } from "./PendingDealer";
 import { Icon } from "@/components/ui/Icon";
-import type { IconName } from "@/components/ui/Icon";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
 
-const NAV: { href: string; icon: IconName; bn: string; en: string; match: (p: string) => boolean }[] = [
+const NAV: NavItem[] = [
   { href: "/dealer", icon: "home", bn: "হোম", en: "Home", match: (p) => p === "/dealer" },
   { href: "/dealer/diagnose", icon: "camera", bn: "নির্ণয়", en: "Diagnose", match: (p) => p.startsWith("/dealer/diagnose") || p.startsWith("/dealer/pay") },
   { href: "/dealer/sales", icon: "wallet", bn: "বিক্রি", en: "Sales", match: (p) => p.startsWith("/dealer/sales") || p.startsWith("/dealer/share") },
   { href: "/dealer/profile", icon: "store", bn: "দোকান", en: "Shop", match: (p) => p.startsWith("/dealer/profile") },
 ];
 
+/** Pages laid out in several columns on large screens. Everything else keeps one column. */
+const WIDE = /^\/dealer(?:\/(?:sales|profile|share\/[^/]+|diagnose\/[^/]+))?$/;
+
 export function DealerShell({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? "/dealer";
   const router = useRouter();
   const { t } = useT();
-  const { ready, dealer } = useSession();
+  const { ready, dealer, loadError } = useSession();
   const isOnboard = pathname.startsWith("/dealer/onboard");
 
-  // Dealer pages need the 30-day device token from OTP onboarding (SRS ID-3).
+  // Dealer pages need the 30-day session from sign-up or sign-in (SRS ID-3).
   useEffect(() => {
-    if (ready && !dealer && !isOnboard) router.replace("/dealer/onboard");
-  }, [ready, dealer, isOnboard, router]);
+    // A failed load is not "signed out": stay and show the retry notice instead.
+    if (ready && !dealer && !isOnboard && !loadError) router.replace("/dealer/onboard");
+  }, [ready, dealer, isOnboard, loadError, router]);
 
   return (
-    <div className="min-h-dvh bg-paper">
-      <header className="no-print sticky top-0 z-30 border-b border-line/70 bg-paper/95 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-xl items-center justify-between px-4">
-          <Wordmark href={dealer ? "/dealer" : "/"} sub={t("ডিলার", "Dealer")} />
-          <div className="flex items-center gap-1.5">
-            <DemoPanel />
-            <LangToggle />
+    <div className="min-h-dvh bg-paper lg:flex">
+      {/* Large screens. Onboarding has no menu yet, so it keeps the top bar. */}
+      {!isOnboard ? (
+        <SideNav
+          brandHref={dealer ? "/dealer" : "/"}
+          sub={t("ডিলার", "Dealer")}
+          label={t("ডিলার মেনু", "Dealer menu")}
+          items={dealer ? NAV : []}
+          footer={
+            <>
+              {dealer ? <p className="truncate text-sm font-medium text-ink">{dealer.shopName}</p> : null}
+              <LangToggle />
+            </>
+          }
+        />
+      ) : null}
+      <div className="min-w-0 flex-1">
+        <header className={cn("no-print sticky top-0 z-30 border-b border-line/70 bg-paper/95 backdrop-blur", !isOnboard && "lg:hidden")}>
+          <div className="mx-auto flex h-16 max-w-xl items-center justify-between px-4">
+            <Wordmark href={dealer ? "/dealer" : "/"} sub={t("ডিলার", "Dealer")} />
+            <div className="flex items-center gap-1.5">
+              <DemoPanel />
+              <LangToggle />
+            </div>
           </div>
-        </div>
-      </header>
-      <main className="mx-auto max-w-xl px-4 pb-32">{ready && (dealer || isOnboard) ? children : null}</main>
+        </header>
+        <ShellMain wide={WIDE.test(pathname)}>
+          <SessionNotice />
+          {!ready ? null : dealer?.status === "pending" && !isOnboard ? <PendingDealer /> : dealer || isOnboard ? children : null}
+        </ShellMain>
+      </div>
       {dealer && !isOnboard ? (
-        <nav aria-label={t("ডিলার মেনু", "Dealer menu")} className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-line bg-paper/95 pb-[env(safe-area-inset-bottom)] backdrop-blur">
+        <nav aria-label={t("ডিলার মেনু", "Dealer menu")} className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-line bg-paper/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden">
           <ul className="mx-auto grid h-16 max-w-xl grid-cols-4">
             {NAV.map((n) => {
               const active = n.match(pathname);
